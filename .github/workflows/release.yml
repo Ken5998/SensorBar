@@ -1,8 +1,10 @@
 name: Release
 
 # Publishes a GitHub release when VERSION on main names a version that has no
-# release yet. It runs after CI succeeds on main (so the macOS jobs never compete
-# for a runner) or by hand. The tag is created by the release itself, so nobody
+# release yet. It runs after CI succeeds on main and publishes the dmg and zip that
+# CI built and tested for that commit, so a release never waits for a second macOS
+# runner. Started by hand, it reuses CI's build of the commit when there is one and
+# builds on macOS otherwise. The tag is created by the release itself, so nobody
 # has to push tags by hand. Release notes come from docs/releases/v<version>.md.
 on:
   workflow_run:
@@ -13,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release
@@ -31,6 +34,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.sha.outputs.sha }}
+      ci_run: ${{ steps.ci.outputs.run_id }}
     steps:
       - name: Commit to release
         id: sha
@@ -70,10 +74,67 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-  release:
+      - name: Find the CI build of this commit
+        id: ci
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          run_id="${RUN_ID:-}"
+          if [ -z "$run_id" ]; then
+            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$SHA&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')"
+          fi
+          if [ -n "$run_id" ]; then
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=SensorBar-$SHA" \
+              --jq '[.artifacts[] | select(.expired | not)] | length')"
+            if [ "$count" = 0 ]; then
+              echo "CI run $run_id no longer has the build of $SHA."
+              run_id=""
+            fi
+          fi
+          if [ -n "$run_id" ]; then
+            echo "Publishing the build from CI run $run_id."
+          else
+            echo "No CI build of $SHA, building it on macOS."
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish CI build
+    needs: check
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.ci_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the CI build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.check.outputs.ci_run }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "SensorBar-$SHA" --dir dist
+          ls -l dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          TARGET_SHA: ${{ needs.check.outputs.sha }}
+        run: ./scripts/publish-release.sh dist
+
+  build:
     name: Build and publish
     needs: check
-    if: needs.check.outputs.publish == 'true'
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.ci_run == ''
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -96,12 +157,4 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
           VERSION: ${{ needs.check.outputs.version }}
           TARGET_SHA: ${{ needs.check.outputs.sha }}
-        run: |
-          gh release create "$TAG" \
-            "dist/SensorBar-$VERSION.dmg" \
-            "dist/SensorBar-$VERSION.zip" \
-            dist/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$TARGET_SHA" \
-            --title "SensorBar $VERSION" \
-            --notes-file "docs/releases/$TAG.md"
+        run: ./scripts/publish-release.sh dist

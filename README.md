@@ -105,8 +105,9 @@ The code is split in two targets:
 ## Releases
 
 Releases are built by GitHub Actions. Bump `VERSION`, add `docs/releases/v<version>.md` with the
-notes, and merge to `main`: the release workflow tests, builds, creates the tag and publishes the
-release with the dmg, the zip and their SHA-256 checksums.
+notes, and merge to `main`: once CI passes, the release workflow tests, builds, creates the tag and
+publishes the release with the dmg, the zip and their SHA-256 checksums. It can also be started by
+hand from the Actions tab (Release › Run workflow).
 
 ## License
 

@@ -28,9 +28,9 @@ struct DevicesView: View {
         return VStack(spacing: 0) {
             HSplitView {
                 outline(state)
-                    .frame(minWidth: 220, idealWidth: 280, maxWidth: 420)
+                    .frame(minWidth: 200, idealWidth: 250, maxWidth: 380)
                 detail(state)
-                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             StatusFooter(
@@ -351,9 +351,14 @@ struct ObjectDetailView: View {
             SectionHeader(title: object.name, subtitle: subtitle) {
                 CountsView(counts: tree.counts(for: object.id), showUp: true)
             }
-            actions
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
+            ViewThatFits(in: .horizontal) {
+                actions
+                    .labelStyle(.titleAndIcon)
+                actions
+                    .labelStyle(.iconOnly)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
             if !object.message.isEmpty, object.message.lowercased() != "ok" {
                 Text(object.message)
                     .font(.caption)
@@ -390,24 +395,28 @@ struct ObjectDetailView: View {
                     Label(L("Pause", "Pausa"), systemImage: "pause.circle")
                 }
                 .fixedSize()
+                .help(L("Pause", "Metti in pausa"))
                 if object.status.isPaused {
                     Button {
                         run(.resume)
                     } label: {
                         Label(L("Resume", "Riprendi"), systemImage: "play.circle")
                     }
+                    .help(L("Resume", "Riprendi"))
                 }
                 Button {
                     run(.scanNow)
                 } label: {
                     Label(L("Scan Now", "Scansiona"), systemImage: "arrow.triangle.2.circlepath")
                 }
+                .help(L("Scan now", "Scansiona ora"))
                 if object.kind == .device || object.kind == .group {
                     Button {
                         onDiscover(object)
                     } label: {
                         Label(L("Auto-Discovery", "Auto-discovery"), systemImage: "sparkle.magnifyingglass")
                     }
+                    .help(L("Run auto-discovery", "Avvia auto-discovery"))
                 }
                 if object.kind.isContainer {
                     Button {
@@ -415,12 +424,14 @@ struct ObjectDetailView: View {
                     } label: {
                         Label(L("Add Device…", "Aggiungi dispositivo…"), systemImage: "plus.circle")
                     }
+                    .help(L("Add a device to this group", "Aggiungi un dispositivo a questo gruppo"))
                 } else if object.kind == .device {
                     Button {
                         onAddDevice(AddDeviceRequest(targetGroupID: object.parentID ?? 0, sourceDeviceID: object.id))
                     } label: {
                         Label(L("Clone…", "Clona…"), systemImage: "plus.square.on.square")
                     }
+                    .help(L("Add a copy of this device with a new name and address", "Aggiungi una copia di questo dispositivo con nome e indirizzo nuovi"))
                 }
             }
             Spacer()
@@ -433,6 +444,7 @@ struct ObjectDetailView: View {
                 } label: {
                     Label(L("Open in PRTG", "Apri in PRTG"), systemImage: "safari")
                 }
+                .help(L("Open in the PRTG web interface", "Apri nell'interfaccia web di PRTG"))
             }
         }
         .controlSize(.small)
@@ -509,15 +521,15 @@ struct DeviceListView: View {
                         }
                     }
                 }
-                .width(min: 80, ideal: 120, max: 170)
+                .width(min: 80, ideal: 110, max: 170)
                 TableColumn(L("Device", "Dispositivo"), value: \.name) { row in
                     Text(row.name).fontWeight(.medium)
                 }
-                .width(min: 120, ideal: 200)
+                .width(min: 110, ideal: 170)
                 TableColumn(L("Address", "Indirizzo"), value: \.host)
-                    .width(min: 80, ideal: 140)
+                    .width(min: 80, ideal: 120)
                 TableColumn(L("Group", "Gruppo"), value: \.groupName)
-                    .width(min: 70, ideal: 120)
+                    .width(min: 70, ideal: 100)
                 TableColumn(L("Sensors", "Sensori"), value: \.totalSensors) { row in
                     HStack(spacing: 6) {
                         CountsView(counts: row.counts)

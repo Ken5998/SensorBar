@@ -43,7 +43,14 @@ struct SensorTableView: View {
                 deviceTable
             }
             Divider()
-            actionBar
+            ViewThatFits(in: .horizontal) {
+                actionBar(showsCount: true)
+                    .labelStyle(.titleAndIcon)
+                actionBar(showsCount: false)
+                    .labelStyle(.titleAndIcon)
+                actionBar(showsCount: false)
+                    .labelStyle(.iconOnly)
+            }
         }
         .sheet(item: $ackRequest) { request in
             AcknowledgeSheet(request: request) { message, minutes in
@@ -63,23 +70,23 @@ struct SensorTableView: View {
             TableColumn(L("Status", "Stato"), value: \.status.severityRank) { sensor in
                 StatusLabel(status: sensor.status)
             }
-            .width(min: 90, ideal: 130, max: 190)
+            .width(min: 90, ideal: 120, max: 190)
             TableColumn(L("Sensor", "Sensore"), value: \.name) { sensor in
                 Text(sensor.name).fontWeight(.medium)
             }
-            .width(min: 110, ideal: 180)
+            .width(min: 110, ideal: 160)
             TableColumn(L("Device", "Dispositivo"), value: \.device)
-                .width(min: 90, ideal: 140)
+                .width(min: 90, ideal: 130)
             TableColumn(L("Group", "Gruppo"), value: \.group)
-                .width(min: 70, ideal: 100)
+                .width(min: 60, ideal: 90)
             TableColumn(L("Message", "Messaggio"), value: \.message) { sensor in
                 Text(sensor.message)
                     .foregroundStyle(.secondary)
                     .help(sensor.message)
             }
-            .width(min: 140, ideal: 280)
+            .width(min: 140, ideal: 220)
             TableColumn(L("Since", "Da"), value: \.downtimeSince)
-                .width(min: 50, ideal: 80, max: 120)
+                .width(min: 50, ideal: 70, max: 120)
             TableColumn(L("Priority", "Priorità"), value: \.priority) { sensor in
                 Text(String(repeating: "★", count: sensor.priority))
                     .foregroundStyle(.secondary)
@@ -102,15 +109,15 @@ struct SensorTableView: View {
             TableColumn(L("Sensor", "Sensore"), value: \.name) { sensor in
                 Text(sensor.name).fontWeight(.medium)
             }
-            .width(min: 120, ideal: 200)
+            .width(min: 110, ideal: 170)
             TableColumn(L("Last value", "Ultimo valore"), value: \.lastValue)
-                .width(min: 60, ideal: 100)
+                .width(min: 60, ideal: 90)
             TableColumn(L("Message", "Messaggio"), value: \.message) { sensor in
                 Text(sensor.message)
                     .foregroundStyle(.secondary)
                     .help(sensor.message)
             }
-            .width(min: 140, ideal: 260)
+            .width(min: 120, ideal: 200)
             TableColumn(L("Priority", "Priorità"), value: \.priority) { sensor in
                 Text(String(repeating: "★", count: sensor.priority))
                     .foregroundStyle(.secondary)
@@ -174,17 +181,21 @@ struct SensorTableView: View {
         }
     }
 
-    private var actionBar: some View {
+    private func actionBar(showsCount: Bool) -> some View {
         let selected = targets(selection)
         let hasAlarm = selected.contains { $0.status.isAlarm }
         let hasPaused = selected.contains { $0.status.isPaused }
         return HStack(spacing: 8) {
-            Text(selected.isEmpty
-                ? L("Select one or more sensors", "Seleziona uno o più sensori")
-                : L("\(selected.count) selected", "\(selected.count) selezionati"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
+            if showsCount {
+                Text(selected.isEmpty
+                    ? L("Select one or more sensors", "Seleziona uno o più sensori")
+                    : L("\(selected.count) selected", "\(selected.count) selezionati"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Spacer(minLength: 0)
             if isBusy {
                 ProgressView().controlSize(.small)
             }
@@ -194,6 +205,7 @@ struct SensorTableView: View {
                 } label: {
                     Label(L("Acknowledge…", "Conferma…"), systemImage: "checkmark.seal")
                 }
+                .help(L("Acknowledge the selected alarms", "Conferma gli allarmi selezionati"))
                 .disabled(!hasAlarm)
             }
             if canModify {
@@ -203,18 +215,21 @@ struct SensorTableView: View {
                     Label(L("Pause", "Pausa"), systemImage: "pause.circle")
                 }
                 .fixedSize()
+                .help(L("Pause the selected sensors", "Metti in pausa i sensori selezionati"))
                 .disabled(selected.isEmpty)
                 Button {
                     run(.resume, ids: Set(selected.filter { $0.status.isPaused }.map(\.id)))
                 } label: {
                     Label(L("Resume", "Riprendi"), systemImage: "play.circle")
                 }
+                .help(L("Resume the selected sensors", "Riprendi i sensori selezionati"))
                 .disabled(!hasPaused)
                 Button {
                     run(.scanNow, ids: selection)
                 } label: {
                     Label(L("Scan Now", "Scansiona"), systemImage: "arrow.triangle.2.circlepath")
                 }
+                .help(L("Scan the selected sensors now", "Scansiona ora i sensori selezionati"))
                 .disabled(selected.isEmpty)
             }
             Button {
@@ -222,6 +237,7 @@ struct SensorTableView: View {
             } label: {
                 Label(L("Open", "Apri"), systemImage: "safari")
             }
+            .help(L("Open in the PRTG web interface", "Apri nell'interfaccia web di PRTG"))
             .disabled(selected.count != 1)
         }
         .controlSize(.small)

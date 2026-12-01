@@ -88,7 +88,7 @@ struct LogView: View {
                 Text(entry.dateText)
                     .monospacedDigit()
             }
-            .width(min: 110, ideal: 140, max: 180)
+            .width(min: 110, ideal: 135, max: 180)
             TableColumn(L("Event", "Evento")) { entry in
                 HStack(spacing: 6) {
                     StatusDot(status: entry.eventStatus)
@@ -96,22 +96,22 @@ struct LogView: View {
                         .lineLimit(1)
                 }
             }
-            .width(min: 80, ideal: 130, max: 200)
+            .width(min: 80, ideal: 110, max: 200)
             TableColumn(L("Object", "Oggetto")) { entry in
                 Text(entry.name)
                     .fontWeight(.medium)
             }
-            .width(min: 90, ideal: 160)
+            .width(min: 90, ideal: 140)
             TableColumn(L("Device", "Dispositivo")) { entry in
                 Text(entry.parent)
             }
-            .width(min: 80, ideal: 140)
+            .width(min: 80, ideal: 110)
             TableColumn(L("Message", "Messaggio")) { entry in
                 Text(entry.message)
                     .foregroundStyle(.secondary)
                     .help(entry.message)
             }
-            .width(min: 140, ideal: 320)
+            .width(min: 140, ideal: 220)
         }
         .contextMenu(forSelectionType: Int.self) { ids in
             let selected = entries.filter { ids.contains($0.id) }

@@ -1,6 +1,9 @@
 import AppKit
 import Combine
+import OSLog
 import PRTGKit
+
+let appLog = Logger(subsystem: "io.github.ken5998.sensorbar", category: "app")
 
 struct SensorKey: Hashable {
     let serverID: UUID
@@ -86,6 +89,8 @@ final class AppModel: ObservableObject {
     // MARK: - Polling
 
     func start() {
+        let serverCount = servers.count
+        appLog.info("Starting with \(serverCount, privacy: .public) configured server(s)")
         notifier.setUp()
         if prefs.notificationsEnabled {
             Task { await self.notifier.requestAuthorization() }
@@ -137,6 +142,7 @@ final class AppModel: ObservableObject {
 
     func refresh(_ server: ServerConfig) async {
         guard let client = client(for: server) else {
+            appLog.error("Server \(server.displayName, privacy: .public): missing URL or credentials")
             updateState(server.id) { state in
                 state.errorMessage = L(
                     "Missing URL or credentials. Open Settings to complete this server.",
@@ -149,6 +155,7 @@ final class AppModel: ObservableObject {
         }
 
         updateState(server.id) { $0.isLoading = true }
+        appLog.debug("Refreshing \(server.displayName, privacy: .public)")
         do {
             async let sensorsRequest = client.fetchSensors()
             async let statusRequest = client.fetchSystemStatus()
@@ -169,6 +176,7 @@ final class AppModel: ObservableObject {
                 state.isLoading = false
             }
 
+            appLog.info("\(server.displayName, privacy: .public): \(sensors.count, privacy: .public) problem sensor(s)")
             var tracker = trackers[server.id] ?? AlarmTracker()
             let events = tracker.update(with: sensors)
             trackers[server.id] = tracker
@@ -176,6 +184,7 @@ final class AppModel: ObservableObject {
         } catch is CancellationError {
             updateState(server.id) { $0.isLoading = false }
         } catch {
+            appLog.error("\(server.displayName, privacy: .public): \(String(describing: error), privacy: .public)")
             updateState(server.id) { state in
                 state.errorMessage = ErrorText.describe(error)
                 state.isLoading = false

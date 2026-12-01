@@ -33,26 +33,54 @@ defaults write "$DOMAIN" notificationsEnabled -bool false
 defaults write "$DOMAIN" showUnusualInMenuBar -bool true
 security add-generic-password -U -A -s "$DOMAIN" -a "server-$SERVER_ID" -w smoke-token
 
+diagnostics() {
+  echo "==> Diagnostics"
+  echo "--- defaults"
+  defaults read "$DOMAIN" 2>&1 || true
+  echo "--- keychain item"
+  security find-generic-password -s "$DOMAIN" -a "server-$SERVER_ID" 2>&1 | head -12 || true
+  echo "--- app log"
+  log show --last 3m --info --debug --predicate 'subsystem == "io.github.ken5998.sensorbar" OR process == "SensorBar"' --style compact 2>/dev/null | tail -60 || true
+  if pgrep -x SensorBar > /dev/null; then
+    echo "--- main thread sample"
+    sample SensorBar 1 2>/dev/null | head -80 || true
+  fi
+}
+
 echo "==> Launching SensorBar"
 open "$APP" --args --show-panel
-sleep 10
+
+# Wait up to 30 s for the first poll.
+for _ in $(seq 1 30); do
+  if grep -q '^/api/table.json' "$OUT/requests.log"; then
+    break
+  fi
+  sleep 1
+done
+sleep 4
+
+echo "==> Screenshots"
+screencapture -x "$OUT/panel.png" || echo "warning: screencapture failed" >&2
 
 if ! pgrep -x SensorBar > /dev/null; then
   echo "error: SensorBar is not running" >&2
-  log show --last 2m --predicate 'process == "SensorBar"' --style compact 2>/dev/null | tail -50 || true
+  diagnostics
   exit 1
 fi
 echo "SensorBar is running"
 
 echo "==> Requests received by the mock"
 cat "$OUT/requests.log"
-grep -q '^/api/table.json?content=sensors&columns=objid' "$OUT/requests.log" || { echo "error: no table.json request" >&2; exit 1; }
-grep -q 'filter_status=5' "$OUT/requests.log" || { echo "error: status filter missing" >&2; exit 1; }
-grep -q 'apitoken=smoke-token' "$OUT/requests.log" || { echo "error: API key not sent (Keychain read failed?)" >&2; exit 1; }
-grep -q '^/api/getstatus.htm?id=0' "$OUT/requests.log" || { echo "error: no getstatus request" >&2; exit 1; }
+failed=0
+grep -q '^/api/table.json?content=sensors&columns=objid' "$OUT/requests.log" || { echo "error: no table.json request" >&2; failed=1; }
+grep -q 'filter_status=5' "$OUT/requests.log" || { echo "error: status filter missing" >&2; failed=1; }
+grep -q 'apitoken=smoke-token' "$OUT/requests.log" || { echo "error: API key not sent" >&2; failed=1; }
+grep -q '^/api/getstatus.htm?id=0' "$OUT/requests.log" || { echo "error: no getstatus request" >&2; failed=1; }
+if [ "$failed" = 1 ]; then
+  diagnostics
+  exit 1
+fi
 
-echo "==> Screenshots"
-screencapture -x "$OUT/panel.png" || echo "warning: screencapture failed" >&2
 # Opening the app again shows the settings window.
 open "$APP"
 sleep 3
@@ -60,6 +88,8 @@ screencapture -x "$OUT/settings.png" || echo "warning: screencapture failed" >&2
 
 if ! pgrep -x SensorBar > /dev/null; then
   echo "error: SensorBar quit unexpectedly" >&2
+  diagnostics
   exit 1
 fi
+diagnostics > "$OUT/diagnostics.txt" 2>&1 || true
 echo "==> Smoke test passed"

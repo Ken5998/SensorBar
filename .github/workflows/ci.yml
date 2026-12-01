@@ -35,6 +35,8 @@ jobs:
         run: ./scripts/build-app.sh
 
       - name: Smoke test against a fake PRTG server
+        env:
+          SMOKE_SCREENSHOT_LOG: ${{ github.event_name == 'pull_request' && '1' || '' }}
         run: ./scripts/smoke-test.sh
 
       - name: Upload smoke test screenshots

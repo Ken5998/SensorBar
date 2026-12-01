@@ -90,4 +90,15 @@ if ! pgrep -x SensorBar > /dev/null; then
   exit 1
 fi
 diagnostics > "$OUT/diagnostics.txt" 2>&1 || true
+
+# Artifacts are not always reachable for reviewers; optionally print small JPEGs into the log.
+if [ -n "${SMOKE_SCREENSHOT_LOG:-}" ]; then
+  for name in panel settings; do
+    [ -f "$OUT/$name.png" ] || continue
+    sips -s format jpeg -s formatOptions 70 -Z 1400 "$OUT/$name.png" --out "$OUT/$name.jpg" > /dev/null
+    echo "BEGIN-SCREENSHOT $name"
+    base64 -i "$OUT/$name.jpg" | fold -w 76
+    echo "END-SCREENSHOT $name"
+  done
+fi
 echo "==> Smoke test passed"

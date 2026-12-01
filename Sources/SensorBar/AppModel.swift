@@ -141,7 +141,7 @@ final class AppModel: ObservableObject {
     }
 
     func refresh(_ server: ServerConfig) async {
-        guard let client = client(for: server) else {
+        guard let client = await client(for: server) else {
             appLog.error("Server \(server.displayName, privacy: .public): missing URL or credentials")
             updateState(server.id) { state in
                 state.errorMessage = L(
@@ -211,7 +211,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func perform(_ action: SensorAction, on sensor: PRTGSensor, serverID: UUID) async -> Bool {
-        guard let server = servers.first(where: { $0.id == serverID }), let client = client(for: server) else {
+        guard let server = servers.first(where: { $0.id == serverID }), let client = await client(for: server) else {
             showToast(L("This server is not configured.", "Questo server non è configurato."))
             return false
         }
@@ -303,8 +303,31 @@ final class AppModel: ObservableObject {
         recomputeSummary()
     }
 
-    func storedSecret(for server: ServerConfig) -> String {
-        secret(for: server) ?? ""
+    func storedSecret(for server: ServerConfig) async -> String {
+        await secret(for: server) ?? ""
+    }
+
+    /// Adds or updates a server from the command line:
+    /// `SensorBar --add-server https://prtg.example.com --api-key KEY [--name "PRTG"]`.
+    /// Uses the same path as the settings window, so the key ends up in the Keychain.
+    func provisionServer(url: String, apiKey: String, name: String?) {
+        guard let baseURL = PRTGConnection.normalizeBaseURL(url), !apiKey.isEmpty else {
+            appLog.error("--add-server: invalid URL or empty API key")
+            return
+        }
+        var config = servers.first(where: { $0.baseURL == baseURL }) ?? ServerConfig(name: "", url: baseURL.absoluteString)
+        if let name {
+            config.name = name
+        }
+        config.url = baseURL.absoluteString
+        config.authMethod = .apiToken
+        config.isEnabled = true
+        do {
+            try saveServer(config, secret: apiKey)
+            appLog.info("Provisioned server \(config.displayName, privacy: .public)")
+        } catch {
+            appLog.error("--add-server failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     // MARK: - Private
@@ -313,19 +336,24 @@ final class AppModel: ObservableObject {
         ServerStore.save(servers)
     }
 
-    private func secret(for server: ServerConfig) -> String? {
+    /// Reads the secret off the main thread: if macOS asks for Keychain access
+    /// (for example after an update), the menu bar stays responsive meanwhile.
+    private func secret(for server: ServerConfig) async -> String? {
         if let cached = secrets[server.id] {
             return cached
         }
-        let stored = Keychain.read(account: server.keychainAccount)
+        let account = server.keychainAccount
+        let stored = await Task.detached(priority: .userInitiated) {
+            Keychain.read(account: account)
+        }.value
         if let stored {
             secrets[server.id] = stored
         }
         return stored
     }
 
-    private func client(for server: ServerConfig) -> PRTGClient? {
-        guard let secret = secret(for: server), let connection = server.connection(secret: secret) else {
+    private func client(for server: ServerConfig) async -> PRTGClient? {
+        guard let secret = await secret(for: server), let connection = server.connection(secret: secret) else {
             return nil
         }
         if let cached = clients[server.id], cached.connection == connection {

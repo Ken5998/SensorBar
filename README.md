@@ -54,6 +54,13 @@ You need the address of your PRTG web server (for example `https://prtg.example.
 Use **Test Connection** in the settings to check access before saving. If your server uses a
 self-signed certificate, enable **Accept self-signed certificates** for that server.
 
+For scripted setups you can also add a server from the command line; the key is stored in the
+Keychain like from the settings window:
+
+```sh
+open -a SensorBar --args --add-server https://prtg.example.com --api-key YOUR_KEY --name "PRTG"
+```
+
 SensorBar uses the classic PRTG HTTP API (`/api/table.json`, `/api/getstatus.htm`,
 `/api/acknowledgealarm.htm`, …), which is available on every PRTG server. PRTG API v2 does not
 need to be enabled.

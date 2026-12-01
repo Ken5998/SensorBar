@@ -313,7 +313,12 @@ struct ServerEditorView: View {
         allowsUntrusted = server.allowsUntrustedCertificates
         isEnabled = server.isEnabled
         auth = server.authMethod == .apiToken ? .apiToken : .passhash
-        secret = model.storedSecret(for: server)
+        Task {
+            let stored = await model.storedSecret(for: server)
+            if secret.isEmpty {
+                secret = stored
+            }
+        }
     }
 
     /// Builds the configuration from the form. For "username and password" this fetches the passhash.

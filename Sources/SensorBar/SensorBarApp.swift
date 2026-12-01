@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showSettings()
         })
         installEditingShortcuts()
+        applyLaunchArguments(to: model)
         model.start()
 
         if model.servers.isEmpty {
@@ -48,6 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 self.statusController?.togglePopover()
             }
+        }
+    }
+
+    /// `--add-server URL --api-key KEY [--name NAME]` adds or updates a server (useful for scripted setups).
+    private func applyLaunchArguments(to model: AppModel) {
+        let arguments = ProcessInfo.processInfo.arguments
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        if let url = value(after: "--add-server"), let apiKey = value(after: "--api-key") {
+            model.provisionServer(url: url, apiKey: apiKey, name: value(after: "--name"))
         }
     }
 

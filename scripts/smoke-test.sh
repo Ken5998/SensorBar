@@ -3,14 +3,13 @@
 # starts, reads its Keychain item and polls the API. Screenshots of the panel and
 # of the settings window are saved to dist/smoke/ for a visual check.
 #
-# Meant for CI runners: it writes to the app's defaults and to the login Keychain.
+# Meant for CI runners: it writes to the app's defaults and adds a Keychain item.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/SensorBar.app"
 OUT="$ROOT/dist/smoke"
 DOMAIN="io.github.ken5998.sensorbar"
-SERVER_ID="11111111-2222-3333-4444-555555555555"
 PORT=8099
 
 mkdir -p "$OUT"
@@ -21,26 +20,24 @@ MOCK_PID=$!
 cleanup() {
   pkill -x SensorBar 2>/dev/null || true
   kill "$MOCK_PID" 2>/dev/null || true
-  security delete-generic-password -s "$DOMAIN" -a "server-$SERVER_ID" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 sleep 1
 
-echo "==> Configuring a server that points to the mock"
-SERVERS_JSON=$(printf '[{"id":"%s","name":"Mock PRTG","url":"http://127.0.0.1:%s","authMethod":"apiToken","username":"","allowsUntrustedCertificates":false,"isEnabled":true}]' "$SERVER_ID" "$PORT")
-defaults write "$DOMAIN" servers.v1 -data "$(printf '%s' "$SERVERS_JSON" | xxd -p | tr -d '\n')"
+echo "==> Preparing defaults"
 defaults write "$DOMAIN" notificationsEnabled -bool false
 defaults write "$DOMAIN" showUnusualInMenuBar -bool true
-security add-generic-password -U -A -s "$DOMAIN" -a "server-$SERVER_ID" -w smoke-token
 
 diagnostics() {
   echo "==> Diagnostics"
   echo "--- defaults"
   defaults read "$DOMAIN" 2>&1 || true
   echo "--- keychain item"
-  security find-generic-password -s "$DOMAIN" -a "server-$SERVER_ID" 2>&1 | head -12 || true
+  security find-generic-password -s "$DOMAIN" 2>&1 | head -12 || true
   echo "--- app log"
-  log show --last 3m --info --debug --predicate 'subsystem == "io.github.ken5998.sensorbar" OR process == "SensorBar"' --style compact 2>/dev/null | tail -60 || true
+  log show --last 3m --info --debug --predicate 'subsystem == "io.github.ken5998.sensorbar"' --style compact 2>/dev/null | tail -40 || true
+  echo "--- app errors"
+  log show --last 3m --predicate 'process == "SensorBar" AND messageType == error' --style compact 2>/dev/null | tail -30 || true
   if pgrep -x SensorBar > /dev/null; then
     echo "--- main thread sample"
     sample SensorBar 1 2>/dev/null | head -80 || true
@@ -48,7 +45,8 @@ diagnostics() {
 }
 
 echo "==> Launching SensorBar"
-open "$APP" --args --show-panel
+# The server is added through the app's own save path (Keychain included).
+open "$APP" --args --add-server "http://127.0.0.1:$PORT" --api-key smoke-token --name "Mock PRTG" --show-panel
 
 # Wait up to 30 s for the first poll.
 for _ in $(seq 1 30); do

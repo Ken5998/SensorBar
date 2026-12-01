@@ -41,6 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.servers.isEmpty {
             showSettings()
         }
+
+        // Used by the CI smoke test (and handy for screenshots): open the panel right away.
+        if ProcessInfo.processInfo.arguments.contains("--show-panel") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self.statusController?.togglePopover()
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

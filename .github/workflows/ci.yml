@@ -34,6 +34,18 @@ jobs:
       - name: Build app bundle
         run: ./scripts/build-app.sh
 
+      - name: Smoke test against a fake PRTG server
+        run: ./scripts/smoke-test.sh
+
+      - name: Upload smoke test screenshots
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: smoke-test-${{ github.sha }}
+          path: dist/smoke/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload app
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

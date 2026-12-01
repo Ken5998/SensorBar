@@ -105,24 +105,24 @@ struct SensorTableView: View {
             TableColumn(L("Status", "Stato"), value: \.status.severityRank) { sensor in
                 StatusLabel(status: sensor.status)
             }
-            .width(min: 90, ideal: 130, max: 190)
+            .width(min: 80, ideal: 120, max: 190)
             TableColumn(L("Sensor", "Sensore"), value: \.name) { sensor in
                 Text(sensor.name).fontWeight(.medium)
             }
-            .width(min: 110, ideal: 170)
+            .width(min: 90, ideal: 170)
             TableColumn(L("Last value", "Ultimo valore"), value: \.lastValue)
-                .width(min: 60, ideal: 90)
+                .width(min: 50, ideal: 90)
             TableColumn(L("Message", "Messaggio"), value: \.message) { sensor in
                 Text(sensor.message)
                     .foregroundStyle(.secondary)
                     .help(sensor.message)
             }
-            .width(min: 120, ideal: 200)
+            .width(min: 90, ideal: 200)
             TableColumn(L("Priority", "Priorità"), value: \.priority) { sensor in
                 Text(String(repeating: "★", count: sensor.priority))
                     .foregroundStyle(.secondary)
             }
-            .width(min: 55, ideal: 65, max: 90)
+            .width(min: 45, ideal: 65, max: 90)
         }
         .contextMenu(forSelectionType: Int.self) { ids in
             menuItems(for: ids)

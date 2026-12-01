@@ -18,7 +18,7 @@ struct MainWindowView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
+                .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 300)
         } detail: {
             detail
         }

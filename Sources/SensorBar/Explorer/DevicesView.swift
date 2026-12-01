@@ -26,11 +26,12 @@ struct DevicesView: View {
     var body: some View {
         let state = explorer.trees[server.id]
         return VStack(spacing: 0) {
-            HSplitView {
+            HStack(spacing: 0) {
                 outline(state)
-                    .frame(minWidth: 200, idealWidth: 250, maxWidth: 380)
+                    .frame(width: 250)
+                Divider()
                 detail(state)
-                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             StatusFooter(
@@ -249,6 +250,8 @@ struct TreeNodeLabel: View {
                 .frame(width: 16)
             Text(object.name)
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .help(object.host.isEmpty ? object.name : "\(object.name) (\(object.host))")
             if object.status.isPaused {
                 Image(systemName: "pause.circle.fill")
                     .foregroundStyle(SensorStatus.pausedByUser.color)
@@ -521,15 +524,15 @@ struct DeviceListView: View {
                         }
                     }
                 }
-                .width(min: 80, ideal: 110, max: 170)
+                .width(min: 70, ideal: 110, max: 170)
                 TableColumn(L("Device", "Dispositivo"), value: \.name) { row in
                     Text(row.name).fontWeight(.medium)
                 }
-                .width(min: 110, ideal: 170)
+                .width(min: 90, ideal: 170)
                 TableColumn(L("Address", "Indirizzo"), value: \.host)
-                    .width(min: 80, ideal: 120)
+                    .width(min: 60, ideal: 120)
                 TableColumn(L("Group", "Gruppo"), value: \.groupName)
-                    .width(min: 70, ideal: 100)
+                    .width(min: 50, ideal: 100)
                 TableColumn(L("Sensors", "Sensori"), value: \.totalSensors) { row in
                     HStack(spacing: 6) {
                         CountsView(counts: row.counts)
@@ -538,7 +541,7 @@ struct DeviceListView: View {
                             .monospacedDigit()
                     }
                 }
-                .width(min: 90, ideal: 140)
+                .width(min: 70, ideal: 140)
             }
             .contextMenu(forSelectionType: Int.self) { ids in
                 if let id = ids.first {

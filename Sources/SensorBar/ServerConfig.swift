@@ -48,10 +48,10 @@ struct ServerConfig: Codable, Identifiable, Equatable, Hashable {
         return PRTGConnection(baseURL: baseURL, auth: auth, allowsUntrustedCertificates: allowsUntrustedCertificates)
     }
 
-    func webURL(objectID: Int? = nil) -> URL? {
+    func webURL(objectID: Int? = nil, kind: PRTGObjectKind = .sensor) -> URL? {
         guard let baseURL else { return nil }
-        guard let objectID else { return baseURL }
-        return PRTGRequestBuilder.webURL(base: baseURL, objectID: objectID)
+        guard let objectID, objectID > 0 else { return baseURL }
+        return PRTGRequestBuilder.webURL(base: baseURL, objectID: objectID, kind: kind)
     }
 }
 

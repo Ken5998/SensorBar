@@ -1,8 +1,9 @@
 # SensorBar
 
-A lightweight, native macOS menu bar client for [PRTG Network Monitor](https://www.paessler.com/prtg).
-See your alarms and warnings at a glance, get notified when a sensor goes down, and acknowledge
-alarms without opening the web interface.
+A lightweight, native macOS client for [PRTG Network Monitor](https://www.paessler.com/prtg).
+See your alarms and warnings at a glance in the menu bar, get notified when a sensor goes down,
+and browse, pause, acknowledge and discover devices in a full window without opening the web
+interface.
 
 SensorBar is written in Swift and SwiftUI, has no third-party dependencies and talks only to your
 PRTG servers through PRTG's documented HTTP API.
@@ -15,6 +16,14 @@ PRTG servers through PRTG's documented HTTP API.
   sorted by severity and priority, with filter and search.
 - **Actions:** acknowledge an alarm (with message and duration), pause for a while or indefinitely,
   scan now, open the sensor in the PRTG web interface, copy name or link.
+- **Main window** (click the window icon in the panel, or open SensorBar again from Finder):
+  - *Alarms:* every sensor that needs attention in a sortable table; acknowledge, pause, resume
+    or scan several sensors at once.
+  - *Devices and Sensors:* the probe, group and device tree with sensor counts, all sensors of a
+    device with their last value, search across devices and sensors. Pause, resume, scan and run
+    auto-discovery on devices and groups, and add devices.
+  - *Log:* recent PRTG log entries (state changes, acknowledgements, pauses), filterable by period
+    and text.
 - **Notifications:** new alarms, optionally new warnings and cleared alarms, with a minimum
   priority. Clicking a notification opens the sensor in PRTG.
 - **Multiple servers**, each with its own credentials.
@@ -65,6 +74,16 @@ SensorBar uses the classic PRTG HTTP API (`/api/table.json`, `/api/getstatus.htm
 `/api/acknowledgealarm.htm`, …), which is available on every PRTG server. PRTG API v2 does not
 need to be enabled.
 
+Pausing, scanning, auto-discovery and adding devices need an API key with write access
+(*Full access*) or a user account that may change objects.
+
+### Adding devices
+
+PRTG's HTTP API creates devices by cloning an existing one (`/api/duplicateobject.htm`): pick a
+device to copy settings and sensors from, then give the new device its own name and address.
+Clones start paused; SensorBar resumes them and can run auto-discovery right away. To add an
+empty device with every option, use **Add in the Web Interface** in the same dialog.
+
 ## Build from source
 
 With Xcode 16 or later (or the matching Command Line Tools):
@@ -79,8 +98,9 @@ You can also open `Package.swift` in Xcode.
 
 The code is split in two targets:
 
-- `PRTGKit`: the HTTP API client, response parsing and alarm change tracking (Foundation only).
-- `SensorBar`: the menu bar app (AppKit status item, SwiftUI panel and settings).
+- `PRTGKit`: the HTTP API client, response parsing, the device tree and alarm change tracking
+  (Foundation only).
+- `SensorBar`: the app (AppKit status item, SwiftUI panel, main window and settings).
 
 ## Releases
 

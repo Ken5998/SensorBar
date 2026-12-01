@@ -96,8 +96,8 @@ public struct PRTGRequestBuilder: Sendable {
     }
 
     /// Link to an object's page in the PRTG web interface.
-    public static func webURL(base: URL, objectID: Int) -> URL? {
-        url(base: base, path: "/sensor.htm", query: [("id", String(objectID))])
+    public static func webURL(base: URL, objectID: Int, kind: PRTGObjectKind = .sensor) -> URL? {
+        url(base: base, path: kind.webPage, query: [("id", String(objectID))])
     }
 
     static func url(base: URL, path: String, query: [(String, String)]) -> URL? {

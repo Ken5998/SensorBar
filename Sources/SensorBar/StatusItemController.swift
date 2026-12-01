@@ -93,11 +93,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
     private let popover: NSPopover
     private let openSettings: () -> Void
+    private let openWindow: () -> Void
     private var cancellables = Set<AnyCancellable>()
 
-    init(model: AppModel, openSettings: @escaping () -> Void) {
+    init(model: AppModel, openSettings: @escaping () -> Void, openWindow: @escaping () -> Void) {
         self.model = model
         self.openSettings = openSettings
+        self.openWindow = openWindow
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         super.init()
@@ -105,7 +107,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        let panel = PanelView(openSettings: { [weak self] in self?.showSettingsFromPanel() })
+        let panel = PanelView(
+            openSettings: { [weak self] in self?.showSettingsFromPanel() },
+            openWindow: { [weak self] in self?.showWindowFromPanel() }
+        )
             .environmentObject(model)
             .environmentObject(model.prefs)
         popover.contentViewController = NSHostingController(rootView: panel)
@@ -169,6 +174,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             popover.performClose(nil)
         }
         let menu = NSMenu()
+        menu.addItem(withTitle: L("Open SensorBar Window", "Apri finestra SensorBar"), action: #selector(windowFromMenu), keyEquivalent: "0").target = self
         menu.addItem(withTitle: L("Refresh Now", "Aggiorna ora"), action: #selector(refreshNow), keyEquivalent: "r").target = self
         menu.addItem(withTitle: L("Settings…", "Impostazioni…"), action: #selector(settingsFromMenu), keyEquivalent: ",").target = self
         menu.addItem(.separator())
@@ -181,6 +187,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private func showSettingsFromPanel() {
         popover.performClose(nil)
         openSettings()
+    }
+
+    private func showWindowFromPanel() {
+        popover.performClose(nil)
+        openWindow()
+    }
+
+    @objc private func windowFromMenu() {
+        openWindow()
     }
 
     @objc private func refreshNow() {

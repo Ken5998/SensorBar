@@ -40,9 +40,11 @@ struct PanelView: View {
     @State private var expanded: SensorKey?
 
     let openSettings: () -> Void
+    let openWindow: () -> Void
 
-    init(openSettings: @escaping () -> Void) {
+    init(openSettings: @escaping () -> Void, openWindow: @escaping () -> Void) {
         self.openSettings = openSettings
+        self.openWindow = openWindow
     }
 
     var body: some View {
@@ -90,6 +92,13 @@ struct PanelView: View {
             .buttonStyle(.borderless)
             .disabled(model.isRefreshing)
             .help(L("Refresh now", "Aggiorna ora"))
+
+            Button(action: openWindow) {
+                Image(systemName: "macwindow")
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.borderless)
+            .help(L("Open the SensorBar window: all sensors, devices and the log", "Apri la finestra di SensorBar: tutti i sensori, i dispositivi e il log"))
 
             Button(action: openSettings) {
                 Image(systemName: "gearshape")

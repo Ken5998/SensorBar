@@ -20,6 +20,58 @@ public enum PRTGParser {
         }
     }
 
+    /// Parses a `/api/table.json?content=probes|groups|devices` reply.
+    public static func objects(from data: Data, kind: PRTGObjectKind) throws -> [PRTGObject] {
+        let key = kind == .probe ? "probes" : kind.rawValue + "s"
+        return try rows(from: data, key: key).compactMap { PRTGObject(record: $0, kind: kind) }
+    }
+
+    /// Parses a `/api/table.json?content=messages` reply (the log), newest first as PRTG sends it.
+    public static func logEntries(from data: Data) throws -> [PRTGLogEntry] {
+        try rows(from: data, key: "messages").enumerated().map { PRTGLogEntry(index: $0.offset, record: $0.element) }
+    }
+
+    /// Extracts the id of the object PRTG redirects to, e.g. after `duplicateobject.htm`:
+    /// `/device.htm?id=1234`, or a login page whose `loginurl` holds that address.
+    public static func objectID(fromRedirect location: String) -> Int? {
+        var text = location
+        for _ in 0..<2 {
+            if let match = text.range(of: #"[?&]id=(\d+)"#, options: .regularExpression) {
+                let digits = text[match].drop(while: { !$0.isNumber })
+                return Int(digits)
+            }
+            guard let decoded = text.removingPercentEncoding, decoded != text else { break }
+            text = decoded
+        }
+        return nil
+    }
+
+    /// The array of rows in a table.json reply. Falls back to the first array in the
+    /// object when the key differs between PRTG versions.
+    static func rows(from data: Data, key: String) throws -> [LenientRecord] {
+        guard case .object(let object) = try decodeRoot(data) else {
+            throw PRTGError.invalidResponse("table.json is not a JSON object")
+        }
+        let record = LenientRecord(object)
+        var list = record.value(key)
+        if list == nil {
+            list = object.first(where: { entry in
+                if case .array = entry.value { return true }
+                return false
+            })?.value
+        }
+        guard let list else {
+            throw PRTGError.invalidResponse("missing \"\(key)\" in table.json")
+        }
+        guard case .array(let items) = list else {
+            throw PRTGError.invalidResponse("\"\(key)\" is not an array")
+        }
+        return items.compactMap { item in
+            guard case .object(let fields) = item else { return nil }
+            return LenientRecord(fields)
+        }
+    }
+
     /// Parses `/api/getstatus.htm?id=0`.
     public static func systemStatus(from data: Data) throws -> PRTGSystemStatus {
         guard case .object(let object) = try decodeRoot(data) else {

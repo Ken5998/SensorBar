@@ -127,10 +127,16 @@ final class SettingsWindowController {
             window.title = L("SensorBar Settings", "Impostazioni di SensorBar")
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
-            window.center()
             self.window = window
         }
+        guard let window else { return }
+        if !window.isVisible {
+            // The hosting controller only reports its SwiftUI size after layout, so size the
+            // window explicitly before centering it; otherwise it grows past the screen edge.
+            window.setContentSize(SettingsView.preferredSize)
+            window.center()
+        }
         NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 }

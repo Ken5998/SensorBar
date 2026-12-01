@@ -4,6 +4,8 @@ import SwiftUI
 import UserNotifications
 
 struct SettingsView: View {
+    static let preferredSize = CGSize(width: 740, height: 520)
+
     var body: some View {
         TabView {
             ServersSettingsView()
@@ -16,7 +18,7 @@ struct SettingsView: View {
                 .tabItem { Label(L("About", "Info"), systemImage: "info.circle") }
         }
         .padding(16)
-        .frame(width: 740, height: 520)
+        .frame(width: Self.preferredSize.width, height: Self.preferredSize.height)
     }
 }
 

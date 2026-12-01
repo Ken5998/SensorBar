@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Launches the built SensorBar.app against a fake PRTG server and checks that it
-# starts, reads its Keychain item and polls the API. Screenshots of the panel and
-# of the settings window are saved to dist/smoke/ for a visual check.
+# starts, reads its Keychain item and polls the API. Screenshots of the panel, of
+# each section of the main window and of the settings are saved to dist/smoke/.
 #
 # Meant for CI runners: it writes to the app's defaults and adds a Keychain item.
 set -euo pipefail
@@ -17,7 +17,21 @@ mkdir -p "$OUT"
 
 python3 "$ROOT/scripts/mock-prtg.py" "$PORT" "$OUT/requests.log" &
 MOCK_PID=$!
+# Artifacts are not always reachable for reviewers; optionally print small JPEGs into
+# the log, also when the test fails.
+print_screenshots() {
+  [ -n "${SMOKE_SCREENSHOT_LOG:-}" ] || return 0
+  for name in panel window-alarms window-devices window-log settings; do
+    [ -f "$OUT/$name.png" ] || continue
+    sips -s format jpeg -s formatOptions 70 -Z 1400 "$OUT/$name.png" --out "$OUT/$name.jpg" > /dev/null || continue
+    echo "BEGIN-SCREENSHOT $name"
+    base64 -i "$OUT/$name.jpg" | fold -w 76
+    echo "END-SCREENSHOT $name"
+  done
+}
+
 cleanup() {
+  print_screenshots || true
   pkill -x SensorBar 2>/dev/null || true
   kill "$MOCK_PID" 2>/dev/null || true
 }
@@ -79,26 +93,68 @@ if [ "$failed" = 1 ]; then
   exit 1
 fi
 
-# Opening the app again shows the settings window.
-open "$APP"
-sleep 3
-screencapture -x "$OUT/settings.png" || echo "warning: screencapture failed" >&2
+wait_for_request() {
+  for _ in $(seq 1 30); do
+    if grep -q "$1" "$OUT/requests.log"; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "error: no request matching $1" >&2
+  return 1
+}
 
-if ! pgrep -x SensorBar > /dev/null; then
-  echo "error: SensorBar quit unexpectedly" >&2
+restart_app() {
+  pkill -x SensorBar 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    pgrep -x SensorBar > /dev/null || break
+    sleep 0.5
+  done
+  open "$APP" --args "$@"
+}
+
+require_running() {
+  if ! pgrep -x SensorBar > /dev/null; then
+    echo "error: SensorBar quit unexpectedly ($1)" >&2
+    diagnostics
+    exit 1
+  fi
+}
+
+# Opening the app again shows the main window (alarms).
+echo "==> Main window: alarms"
+open "$APP"
+sleep 4
+screencapture -x "$OUT/window-alarms.png" || echo "warning: screencapture failed" >&2
+require_running "main window"
+
+echo "==> Main window: devices"
+restart_app --show-window devices --select 2057
+wait_for_request 'content=devices' || failed=1
+wait_for_request 'content=groups' || failed=1
+sleep 4
+screencapture -x "$OUT/window-devices.png" || echo "warning: screencapture failed" >&2
+require_running "device tree"
+
+echo "==> Main window: log"
+restart_app --show-window log
+wait_for_request 'content=messages' || failed=1
+sleep 3
+screencapture -x "$OUT/window-log.png" || echo "warning: screencapture failed" >&2
+require_running "log"
+
+echo "==> Settings"
+restart_app --show-settings
+sleep 4
+screencapture -x "$OUT/settings.png" || echo "warning: screencapture failed" >&2
+require_running "settings"
+
+if [ "$failed" = 1 ]; then
+  echo "==> Requests received by the mock"
+  cat "$OUT/requests.log"
   diagnostics
   exit 1
 fi
 diagnostics > "$OUT/diagnostics.txt" 2>&1 || true
 
-# Artifacts are not always reachable for reviewers; optionally print small JPEGs into the log.
-if [ -n "${SMOKE_SCREENSHOT_LOG:-}" ]; then
-  for name in panel settings; do
-    [ -f "$OUT/$name.png" ] || continue
-    sips -s format jpeg -s formatOptions 70 -Z 1400 "$OUT/$name.png" --out "$OUT/$name.jpg" > /dev/null
-    echo "BEGIN-SCREENSHOT $name"
-    base64 -i "$OUT/$name.jpg" | fold -w 76
-    echo "END-SCREENSHOT $name"
-  done
-fi
 echo "==> Smoke test passed"

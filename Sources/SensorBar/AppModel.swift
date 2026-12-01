@@ -38,6 +38,7 @@ enum SensorAction {
     case pause(message: String, minutes: Int?)
     case resume
     case scanNow
+    case autoDiscovery
 }
 
 @MainActor
@@ -211,25 +212,42 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func perform(_ action: SensorAction, on sensor: PRTGSensor, serverID: UUID) async -> Bool {
+        await perform(action, objectIDs: [sensor.id], label: sensor.name, serverID: serverID)
+    }
+
+    /// Runs an action on one or more objects (sensors, devices, groups or probes) of a server,
+    /// then reloads the server's problem sensors.
+    @discardableResult
+    func perform(_ action: SensorAction, objectIDs: [Int], label: String, serverID: UUID) async -> Bool {
+        guard !objectIDs.isEmpty else { return false }
         guard let server = servers.first(where: { $0.id == serverID }), let client = await client(for: server) else {
             showToast(L("This server is not configured.", "Questo server non è configurato."))
             return false
         }
         do {
-            switch action {
-            case .acknowledge(let message, let minutes):
-                try await client.acknowledgeAlarm(sensorID: sensor.id, message: message, durationMinutes: minutes)
-                showToast(L("Acknowledged: ", "Confermato: ") + sensor.name)
-            case .pause(let message, let minutes):
-                try await client.pause(objectID: sensor.id, message: message, durationMinutes: minutes)
-                showToast(L("Paused: ", "In pausa: ") + sensor.name)
-            case .resume:
-                try await client.resume(objectID: sensor.id)
-                showToast(L("Resumed: ", "Ripreso: ") + sensor.name)
-            case .scanNow:
-                try await client.scanNow(objectID: sensor.id)
-                showToast(L("Scan started: ", "Scansione avviata: ") + sensor.name)
+            for id in objectIDs {
+                switch action {
+                case .acknowledge(let message, let minutes):
+                    try await client.acknowledgeAlarm(sensorID: id, message: message, durationMinutes: minutes)
+                case .pause(let message, let minutes):
+                    try await client.pause(objectID: id, message: message, durationMinutes: minutes)
+                case .resume:
+                    try await client.resume(objectID: id)
+                case .scanNow:
+                    try await client.scanNow(objectID: id)
+                case .autoDiscovery:
+                    try await client.runAutoDiscovery(objectID: id)
+                }
             }
+            let prefix: String
+            switch action {
+            case .acknowledge: prefix = L("Acknowledged: ", "Confermato: ")
+            case .pause: prefix = L("Paused: ", "In pausa: ")
+            case .resume: prefix = L("Resumed: ", "Ripreso: ")
+            case .scanNow: prefix = L("Scan started: ", "Scansione avviata: ")
+            case .autoDiscovery: prefix = L("Auto-discovery started: ", "Auto-discovery avviato: ")
+            }
+            showToast(prefix + label)
         } catch {
             showToast(L("Action failed: ", "Azione non riuscita: ") + ErrorText.describe(error))
             return false
@@ -238,6 +256,21 @@ final class AppModel: ObservableObject {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         await refresh(server)
         return true
+    }
+
+    /// The API client of a server, if it is configured.
+    func apiClient(serverID: UUID) async -> PRTGClient? {
+        guard let server = servers.first(where: { $0.id == serverID }) else { return nil }
+        return await client(for: server)
+    }
+
+    func server(_ id: UUID) -> ServerConfig? {
+        servers.first(where: { $0.id == id })
+    }
+
+    func openObject(id: Int, kind: PRTGObjectKind, serverID: UUID) {
+        guard let url = server(serverID)?.webURL(objectID: id, kind: kind) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     func open(sensor: PRTGSensor, serverID: UUID) {

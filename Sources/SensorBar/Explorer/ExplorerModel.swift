@@ -41,24 +41,66 @@ struct SidebarItem: Hashable {
     let section: ExplorerSection
 }
 
-/// A row of the device tree as shown in the outline.
-struct TreeItem: Identifiable, Hashable {
-    let object: PRTGObject
-    let counts: StatusCounts
-    let children: [TreeItem]?
-
-    var id: Int { object.id }
-}
-
 /// Data and state of the main window: the device tree and the log of each server.
+///
+/// The tree is loaded one level at a time, like the PRTG web interface: the probes
+/// first, then the groups and devices of each probe or group when it is expanded,
+/// and the sensors of a device when it is selected. Servers with tens of thousands of
+/// sensors stay fast because nothing is loaded that is not on screen.
 @MainActor
 final class ExplorerModel: ObservableObject {
     struct TreeState {
-        var tree: PRTGTree?
-        var items: [TreeItem] = []
-        var loadedAt: Date?
+        /// Probes, groups and devices loaded so far, by id.
+        var objects: [Int: PRTGObject] = [:]
+        /// Loaded children of each probe or group; key 0 holds the probes.
+        var children: [Int: [Int]] = [:]
+        var childrenLoadedAt: [Int: Date] = [:]
+        /// Loaded sensors of each device.
+        var sensors: [Int: [PRTGSensor]] = [:]
+        var sensorsLoadedAt: [Int: Date] = [:]
+        /// Containers (0 for the probes) and devices being loaded right now.
+        var loading: Set<Int> = []
+        var loadingSensors: Set<Int> = []
         var errorMessage: String?
-        var isLoading = false
+
+        var probes: [PRTGObject]? { childObjects(of: PRTGTree.rootID) }
+        var loadedAt: Date? { childrenLoadedAt[PRTGTree.rootID] }
+        var isLoading: Bool { !loading.isEmpty || !loadingSensors.isEmpty }
+
+        func childObjects(of id: Int) -> [PRTGObject]? {
+            children[id].map { ids in ids.compactMap { objects[$0] } }
+        }
+
+        /// Ancestors of an object that are loaded, from the probe down (the object excluded).
+        func path(to id: Int) -> [PRTGObject] {
+            var result: [PRTGObject] = []
+            var parent = objects[id]?.parentID
+            var visited = Set<Int>([id])
+            while let current = parent, current != PRTGTree.rootID, !visited.contains(current), let object = objects[current] {
+                visited.insert(current)
+                result.append(object)
+                parent = object.parentID
+            }
+            return result.reversed()
+        }
+
+        /// Sensor counts of an object: from its loaded sensors for a device, otherwise as PRTG reports them.
+        func counts(for object: PRTGObject) -> StatusCounts {
+            if object.kind == .device, let sensors = sensors[object.id] {
+                return StatusCounts(sensors: sensors)
+            }
+            return object.counts ?? StatusCounts()
+        }
+
+        /// Sensor counts of the whole server, summed over the probes.
+        var totalCounts: StatusCounts? {
+            guard let probes else { return nil }
+            var total = StatusCounts()
+            for probe in probes {
+                total.add(probe.counts ?? StatusCounts())
+            }
+            return total
+        }
     }
 
     struct LogState {
@@ -72,6 +114,8 @@ final class ExplorerModel: ObservableObject {
     @Published var selection: SidebarItem?
     /// Object selected in the device tree, per server.
     @Published var selectedObject: [UUID: Int] = [:]
+    /// Expanded probes and groups in the device tree, per server.
+    @Published var expanded: [UUID: Set<Int>] = [:]
     @Published private(set) var trees: [UUID: TreeState] = [:]
     @Published private(set) var logs: [UUID: LogState] = [:]
 
@@ -101,56 +145,193 @@ final class ExplorerModel: ObservableObject {
 
     // MARK: - Device tree
 
-    func loadTree(serverID: UUID, force: Bool = false, maxAge: TimeInterval = 30) async {
-        var state = trees[serverID] ?? TreeState()
-        if state.isLoading { return }
-        if !force, let loadedAt = state.loadedAt, Date().timeIntervalSince(loadedAt) < maxAge { return }
-        guard let client = await app.apiClient(serverID: serverID) else {
-            state.errorMessage = L(
-                "Missing URL or credentials. Open Settings to complete this server.",
-                "URL o credenziali mancanti: completa questo server nelle Impostazioni."
-            )
-            trees[serverID] = state
+    /// Loads the groups and devices directly below a probe or group (0 loads the probes).
+    func loadChildren(serverID: UUID, parentID: Int, force: Bool = false, maxAge: TimeInterval = 60) async {
+        if trees[serverID]?.loading.contains(parentID) == true { return }
+        if !force, let loadedAt = trees[serverID]?.childrenLoadedAt[parentID], Date().timeIntervalSince(loadedAt) < maxAge {
             return
         }
-        state.isLoading = true
-        trees[serverID] = state
-        do {
-            let tree = try await client.fetchTree()
-            let items = Self.makeItems(tree.roots, in: tree)
+        updateTree(serverID) { $0.loading.insert(parentID) }
+        guard let client = await app.apiClient(serverID: serverID) else {
             updateTree(serverID) { state in
-                state.tree = tree
-                state.items = items
-                state.loadedAt = Date()
-                state.errorMessage = nil
-                state.isLoading = false
+                state.loading.remove(parentID)
+                state.errorMessage = Self.missingClientMessage
             }
-            let objectCount = tree.objectsByID.count
-            let sensorCount = tree.sensorsByID.count
-            appLog.info("Loaded device tree: \(objectCount, privacy: .public) objects, \(sensorCount, privacy: .public) sensors")
-        } catch is CancellationError {
-            updateTree(serverID) { $0.isLoading = false }
-        } catch {
-            appLog.error("Device tree failed: \(String(describing: error), privacy: .public)")
+            return
+        }
+        do {
+            let children = try await client.fetchChildren(of: parentID)
             updateTree(serverID) { state in
+                for child in children {
+                    state.objects[child.id] = child
+                }
+                state.children[parentID] = children.map(\.id)
+                state.childrenLoadedAt[parentID] = Date()
+                state.loading.remove(parentID)
+                state.errorMessage = nil
+            }
+        } catch is CancellationError {
+            updateTree(serverID) { $0.loading.remove(parentID) }
+        } catch {
+            appLog.error("Loading children of \(parentID, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            updateTree(serverID) { state in
+                state.loading.remove(parentID)
                 state.errorMessage = ErrorText.describe(error)
-                state.isLoading = false
             }
         }
     }
 
-    private static func makeItems(_ ids: [Int], in tree: PRTGTree) -> [TreeItem] {
-        ids.compactMap { id in
-            guard let object = tree.object(id) else { return nil }
-            let children: [TreeItem]?
-            if object.kind == .device {
-                children = nil
-            } else {
-                let childIDs = tree.childIDs[id] ?? []
-                children = childIDs.isEmpty ? [] : makeItems(childIDs, in: tree)
-            }
-            return TreeItem(object: object, counts: tree.counts(for: id), children: children)
+    /// Loads the sensors of one device.
+    func loadSensors(serverID: UUID, deviceID: Int, force: Bool = false, maxAge: TimeInterval = 30) async {
+        if trees[serverID]?.loadingSensors.contains(deviceID) == true { return }
+        if !force, let loadedAt = trees[serverID]?.sensorsLoadedAt[deviceID], Date().timeIntervalSince(loadedAt) < maxAge {
+            return
         }
+        updateTree(serverID) { $0.loadingSensors.insert(deviceID) }
+        guard let client = await app.apiClient(serverID: serverID) else {
+            updateTree(serverID) { state in
+                state.loadingSensors.remove(deviceID)
+                state.errorMessage = Self.missingClientMessage
+            }
+            return
+        }
+        do {
+            let sensors = try await client.fetchSensors(statuses: [], limit: 5000, parentID: deviceID)
+                .filter { $0.parentID == nil || $0.parentID == deviceID }
+            updateTree(serverID) { state in
+                state.sensors[deviceID] = sensors
+                state.sensorsLoadedAt[deviceID] = Date()
+                state.loadingSensors.remove(deviceID)
+                state.errorMessage = nil
+            }
+        } catch is CancellationError {
+            updateTree(serverID) { $0.loadingSensors.remove(deviceID) }
+        } catch {
+            appLog.error("Loading sensors of \(deviceID, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            updateTree(serverID) { state in
+                state.loadingSensors.remove(deviceID)
+                state.errorMessage = ErrorText.describe(error)
+            }
+        }
+    }
+
+    func isExpanded(_ id: Int, serverID: UUID) -> Bool {
+        expanded[serverID]?.contains(id) == true
+    }
+
+    /// Expands or collapses a probe or group; expanding loads its children.
+    func setExpanded(_ isExpanded: Bool, id: Int, serverID: UUID) {
+        if isExpanded {
+            expanded[serverID, default: []].insert(id)
+            Task { await loadChildren(serverID: serverID, parentID: id) }
+        } else {
+            expanded[serverID]?.remove(id)
+        }
+    }
+
+    /// Shows an object in the tree: loads it and its ancestors if needed, expands the
+    /// path to it and loads what the detail view needs (its sensors or its children).
+    /// A sensor selects its device instead.
+    func reveal(serverID: UUID, objectID: Int) async {
+        guard objectID > PRTGTree.rootID, let client = await app.apiClient(serverID: serverID) else { return }
+        do {
+            guard let object = try await cachedOrFetched(objectID, serverID: serverID, client: client, kinds: [.device, .group, .sensor]) else {
+                return
+            }
+            if object.kind == .sensor {
+                if let deviceID = object.parentID, selectedObject[serverID] == objectID {
+                    selectedObject[serverID] = deviceID
+                }
+                return
+            }
+            // Walk up to the probe.
+            var ancestors: [Int] = []
+            var parent = object.parentID
+            while let current = parent, current != PRTGTree.rootID, !ancestors.contains(current), ancestors.count < 32 {
+                ancestors.append(current)
+                parent = try await cachedOrFetched(current, serverID: serverID, client: client, kinds: [.group])?.parentID
+            }
+            await loadChildren(serverID: serverID, parentID: PRTGTree.rootID)
+            for id in ancestors.reversed() {
+                await loadChildren(serverID: serverID, parentID: id)
+            }
+            expanded[serverID, default: []].formUnion(ancestors)
+            if object.kind == .device {
+                await loadSensors(serverID: serverID, deviceID: object.id)
+            } else {
+                await loadChildren(serverID: serverID, parentID: object.id)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            appLog.error("Revealing \(objectID, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            updateTree(serverID) { $0.errorMessage = ErrorText.describe(error) }
+        }
+    }
+
+    private func cachedOrFetched(_ id: Int, serverID: UUID, client: PRTGClient, kinds: [PRTGObjectKind]) async throws -> PRTGObject? {
+        if let object = trees[serverID]?.objects[id] {
+            return object
+        }
+        guard let object = try await client.fetchObject(id: id, kinds: kinds) else { return nil }
+        if object.kind != .sensor {
+            updateTree(serverID) { $0.objects[object.id] = object }
+        }
+        return object
+    }
+
+    /// Reloads what is on screen: the probes, every expanded probe or group whose
+    /// parents are expanded too, and the selected object.
+    func refreshVisible(serverID: UUID) async {
+        guard let state = trees[serverID] else { return }
+        let open = expanded[serverID] ?? []
+        var containers = [PRTGTree.rootID]
+        var queue = state.children[PRTGTree.rootID] ?? []
+        while !queue.isEmpty {
+            let id = queue.removeFirst()
+            guard open.contains(id) else { continue }
+            containers.append(id)
+            queue += state.children[id] ?? []
+        }
+        var device: Int?
+        if let selected = selectedObject[serverID], let object = state.objects[selected] {
+            if object.kind == .device {
+                device = selected
+            } else if !containers.contains(selected) {
+                containers.append(selected)
+            }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for id in containers {
+                group.addTask { await self.loadChildren(serverID: serverID, parentID: id, force: true) }
+            }
+            if let device {
+                group.addTask { await self.loadSensors(serverID: serverID, deviceID: device, force: true) }
+            }
+        }
+    }
+
+    /// Searches the server (not only what is loaded).
+    func search(serverID: UUID, text: String) async throws -> [PRTGSearchResult] {
+        guard let client = await app.apiClient(serverID: serverID) else {
+            throw PRTGError.invalidURL
+        }
+        return try await client.search(text)
+    }
+
+    /// All probes and groups of a server, for choosing where to add a device.
+    func containers(serverID: UUID) async throws -> PRTGTree {
+        guard let client = await app.apiClient(serverID: serverID) else {
+            throw PRTGError.invalidURL
+        }
+        return try await client.fetchContainers()
+    }
+
+    private static var missingClientMessage: String {
+        L(
+            "Missing URL or credentials. Open Settings to complete this server.",
+            "URL o credenziali mancanti: completa questo server nelle Impostazioni."
+        )
     }
 
     private func updateTree(_ id: UUID, _ change: (inout TreeState) -> Void) {
@@ -202,12 +383,12 @@ final class ExplorerModel: ObservableObject {
 
     // MARK: - Actions
 
-    /// Runs an action and reloads both the alarm list and the device tree.
+    /// Runs an action and reloads both the alarm list and what the device tree shows.
     @discardableResult
     func perform(_ action: SensorAction, objectIDs: [Int], label: String, serverID: UUID) async -> Bool {
         let succeeded = await app.perform(action, objectIDs: objectIDs, label: label, serverID: serverID)
-        if succeeded, trees[serverID]?.tree != nil {
-            await loadTree(serverID: serverID, force: true)
+        if succeeded, trees[serverID] != nil {
+            await refreshVisible(serverID: serverID)
         }
         return succeeded
     }
@@ -242,7 +423,7 @@ final class ExplorerModel: ObservableObject {
             ))
         }
         try? await Task.sleep(nanoseconds: 1_000_000_000)
-        await loadTree(serverID: serverID, force: true)
+        await loadChildren(serverID: serverID, parentID: targetGroupID, force: true)
         if let newID {
             selectedObject[serverID] = newID
         }
@@ -255,6 +436,8 @@ final class ExplorerModel: ObservableObject {
         let ids = Set(servers.map(\.id))
         trees = trees.filter { ids.contains($0.key) }
         logs = logs.filter { ids.contains($0.key) }
+        expanded = expanded.filter { ids.contains($0.key) }
+        selectedObject = selectedObject.filter { ids.contains($0.key) }
         if let selection, !ids.contains(selection.serverID) {
             self.selection = nil
         }

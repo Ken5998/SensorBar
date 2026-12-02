@@ -1,14 +1,17 @@
 import PRTGKit
 import SwiftUI
 
-/// The device tree of a server (probes, groups, devices) next to the selected object's details.
+/// The device tree of a server (probes, groups, devices) next to the selected object's
+/// details. The tree loads one level at a time; see `ExplorerModel`.
 struct DevicesView: View {
     let server: ServerConfig
 
     @EnvironmentObject private var explorer: ExplorerModel
     @EnvironmentObject private var app: AppModel
     @State private var search = ""
-    @State private var expanded = Set<Int>()
+    @State private var searchResults: [PRTGSearchResult]?
+    @State private var searchError: String?
+    @State private var isSearching = false
     @State private var addRequest: AddDeviceRequest?
     @State private var discoveryTarget: PRTGObject?
 
@@ -23,12 +26,16 @@ struct DevicesView: View {
         )
     }
 
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
         let state = explorer.trees[server.id]
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 outline(state)
-                    .frame(width: 250)
+                    .frame(width: 260)
                 Divider()
                 detail(state)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,27 +43,25 @@ struct DevicesView: View {
             Divider()
             StatusFooter(
                 loadedAt: state?.loadedAt,
-                isLoading: state?.isLoading == true,
-                itemCount: state?.tree.map { tree in
-                    let counts = tree.totalCounts
-                    return L("\(tree.allDevices.count) devices, \(counts.total) sensors", "\(tree.allDevices.count) dispositivi, \(counts.total) sensori")
-                }
+                isLoading: state?.isLoading == true || isSearching,
+                itemCount: state?.totalCounts.map { L("\($0.total) sensors", "\($0.total) sensori") }
             )
         }
         .task(id: server.id) {
             await refreshLoop()
         }
+        .task(id: trimmedSearch) {
+            await runSearch(trimmedSearch)
+        }
         .onChange(of: explorer.selectedObject[server.id]) { _, newValue in
             if let newValue {
-                expandPath(to: newValue)
+                Task { await explorer.reveal(serverID: server.id, objectID: newValue) }
             }
         }
         .sheet(item: $addRequest) { request in
-            if let tree = explorer.trees[server.id]?.tree {
-                AddDeviceSheet(server: server, tree: tree, request: request)
-                    .environmentObject(explorer)
-                    .environmentObject(app)
-            }
+            AddDeviceSheet(server: server, request: request)
+                .environmentObject(explorer)
+                .environmentObject(app)
         }
         .confirmationDialog(
             L("Run auto-discovery?", "Avviare l'auto-discovery?"),
@@ -86,16 +91,12 @@ struct DevicesView: View {
             SearchField(prompt: L("Search devices and sensors", "Cerca dispositivi e sensori"), text: $search)
                 .padding(8)
             Divider()
-            if let tree = state?.tree {
+            if trimmedSearch.count >= 2 {
+                searchList
+            } else if let probes = state?.probes {
                 List(selection: selectedID) {
-                    if search.trimmingCharacters(in: .whitespaces).isEmpty {
-                        ForEach(state?.items ?? []) { item in
-                            TreeNodeRow(item: item, expanded: $expanded)
-                        }
-                    } else {
-                        ForEach(searchResults(in: tree)) { object in
-                            SearchResultRow(object: object, tree: tree)
-                        }
+                    ForEach(probes) { probe in
+                        TreeNodeRow(object: probe, serverID: server.id)
                     }
                 }
                 .listStyle(.sidebar)
@@ -105,136 +106,198 @@ struct DevicesView: View {
         }
     }
 
-    private func searchResults(in tree: PRTGTree) -> [PRTGObject] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return [] }
-        var ids = Set<Int>()
-        for object in tree.objectsByID.values where object.name.lowercased().contains(query) || object.host.lowercased().contains(query) {
-            ids.insert(object.id)
-        }
-        for sensor in tree.sensorsByID.values where sensor.name.lowercased().contains(query) {
-            if let parent = sensor.parentID, tree.object(parent) != nil {
-                ids.insert(parent)
+    @ViewBuilder
+    private var searchList: some View {
+        if let searchError {
+            Text(searchError)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding()
+            Spacer()
+        } else if let results = searchResults {
+            if results.isEmpty, !isSearching {
+                Text(L("No matches", "Nessun risultato"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding()
+                Spacer()
+            } else {
+                List(selection: selectedID) {
+                    ForEach(results) { result in
+                        SearchResultRow(result: result)
+                    }
+                }
+                .listStyle(.sidebar)
             }
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .padding()
+            Spacer()
         }
-        return ids.compactMap(tree.object)
-            .sorted { lhs, rhs in
-                if lhs.kind != rhs.kind { return lhs.kind == .device }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-            .prefix(300)
-            .map { $0 }
+    }
+
+    private func runSearch(_ text: String) async {
+        guard text.count >= 2 else {
+            searchResults = nil
+            searchError = nil
+            isSearching = false
+            return
+        }
+        // Wait for a pause in typing before asking the server.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        guard !Task.isCancelled else { return }
+        isSearching = true
+        do {
+            let results = try await explorer.search(serverID: server.id, text: text)
+            guard !Task.isCancelled else { return }
+            searchResults = results
+            searchError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            searchResults = nil
+            searchError = ErrorText.describe(error)
+        }
+        isSearching = false
     }
 
     // MARK: Detail
 
     @ViewBuilder
     private func detail(_ state: ExplorerModel.TreeState?) -> some View {
-        if let tree = state?.tree {
-            if let id = selectedID.wrappedValue, let object = tree.object(id) {
-                ObjectDetailView(
-                    object: object,
-                    tree: tree,
-                    server: server,
-                    permissions: app.states[server.id]?.systemStatus,
-                    onAddDevice: { addRequest = $0 },
-                    onDiscover: { discoveryTarget = $0 },
-                    onSelect: { selectedID.wrappedValue = $0 }
-                )
-                .id(object.id)
+        if let state, let probes = state.probes {
+            if let id = selectedID.wrappedValue {
+                if let object = state.objects[id], object.kind != .sensor {
+                    ObjectDetailView(
+                        object: object,
+                        path: state.path(to: id),
+                        counts: state.counts(for: object),
+                        sensors: state.sensors[id],
+                        children: state.childObjects(of: id),
+                        server: server,
+                        permissions: app.states[server.id]?.systemStatus,
+                        errorMessage: state.errorMessage,
+                        onAddDevice: { addRequest = $0 },
+                        onDiscover: { discoveryTarget = $0 },
+                        onSelect: { selectedID.wrappedValue = $0 },
+                        onRetry: { Task { await explorer.reveal(serverID: server.id, objectID: id) } }
+                    )
+                    .id(object.id)
+                } else if let message = state.errorMessage {
+                    errorView(message) {
+                        Task { await explorer.reveal(serverID: server.id, objectID: id) }
+                    }
+                } else {
+                    ProgressView(L("Loading…", "Caricamento…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                overview(tree)
+                overview(state, probes: probes)
             }
         } else if let message = state?.errorMessage {
-            VStack {
-                ErrorBanner(message: message) {
-                    Task { await explorer.loadTree(serverID: server.id, force: true) }
-                }
-                Spacer()
+            errorView(message) {
+                Task { await explorer.loadChildren(serverID: server.id, parentID: PRTGTree.rootID, force: true) }
             }
         } else {
-            ProgressView(L("Loading the device tree…", "Caricamento dell'albero dei dispositivi…"))
+            ProgressView(L("Loading the probes…", "Caricamento delle sonde…"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func overview(_ tree: PRTGTree) -> some View {
+    private func errorView(_ message: String, retry: @escaping () -> Void) -> some View {
+        VStack {
+            ErrorBanner(message: message, retry: retry)
+            Spacer()
+        }
+    }
+
+    private func overview(_ state: ExplorerModel.TreeState, probes: [PRTGObject]) -> some View {
         VStack(spacing: 0) {
             SectionHeader(title: server.displayName, subtitle: L("Select a probe, group or device", "Seleziona una sonda, un gruppo o un dispositivo")) {
-                CountsView(counts: tree.totalCounts, showUp: true)
+                if let counts = state.totalCounts {
+                    CountsView(counts: counts, showUp: true)
+                }
                 Button {
-                    Task { await explorer.loadTree(serverID: server.id, force: true) }
+                    Task { await explorer.refreshVisible(serverID: server.id) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .help(L("Reload the tree", "Ricarica l'albero"))
+                .help(L("Reload", "Ricarica"))
+                .disabled(state.isLoading)
             }
             Divider()
-            if let message = explorer.trees[server.id]?.errorMessage {
+            if let message = state.errorMessage {
                 ErrorBanner(message: message) {
-                    Task { await explorer.loadTree(serverID: server.id, force: true) }
+                    Task { await explorer.refreshVisible(serverID: server.id) }
                 }
             }
-            DeviceListView(devices: tree.allDevices, tree: tree, onSelect: { selectedID.wrappedValue = $0 })
+            ChildListView(objects: probes, onSelect: { selectedID.wrappedValue = $0 })
         }
     }
 
     // MARK: Loading
 
     private func refreshLoop() async {
-        await explorer.loadTree(serverID: server.id)
-        if expanded.isEmpty, let tree = explorer.trees[server.id]?.tree {
-            expanded = Set(tree.roots)
+        await explorer.loadChildren(serverID: server.id, parentID: PRTGTree.rootID)
+        // A single probe is opened right away, like in the PRTG web interface.
+        if let probes = explorer.trees[server.id]?.probes, probes.count == 1,
+           explorer.expanded[server.id]?.isEmpty ?? true {
+            explorer.setExpanded(true, id: probes[0].id, serverID: server.id)
         }
         if let selected = explorer.selectedObject[server.id] {
-            expandPath(to: selected)
+            await explorer.reveal(serverID: server.id, objectID: selected)
         }
         while !Task.isCancelled {
-            let seconds = max(30, app.prefs.refreshInterval)
+            let seconds = max(60, app.prefs.refreshInterval)
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             if Task.isCancelled { break }
-            await explorer.loadTree(serverID: server.id, force: true)
-        }
-    }
-
-    private func expandPath(to id: Int) {
-        guard let tree = explorer.trees[server.id]?.tree else { return }
-        for object in tree.path(to: id).dropLast() {
-            expanded.insert(object.id)
+            await explorer.refreshVisible(serverID: server.id)
         }
     }
 }
 
 // MARK: - Outline rows
 
+/// A probe, group or device in the outline. Expanding a probe or group loads its children.
 struct TreeNodeRow: View {
-    let item: TreeItem
-    @Binding var expanded: Set<Int>
+    let object: PRTGObject
+    let serverID: UUID
+
+    @EnvironmentObject private var explorer: ExplorerModel
 
     var body: some View {
-        if let children = item.children, !children.isEmpty {
+        let state = explorer.trees[serverID]
+        let children = state?.childObjects(of: object.id)
+        let isEmpty = children?.isEmpty == true
+        if object.mayHaveChildren, !isEmpty {
             DisclosureGroup(isExpanded: isExpanded) {
-                ForEach(children) { child in
-                    TreeNodeRow(item: child, expanded: $expanded)
+                if let children {
+                    ForEach(children) { child in
+                        TreeNodeRow(object: child, serverID: serverID)
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(L("Loading…", "Caricamento…"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .selectionDisabled()
                 }
             } label: {
-                TreeNodeLabel(object: item.object, counts: item.counts)
+                TreeNodeLabel(object: object, counts: object.counts ?? StatusCounts())
             }
         } else {
-            TreeNodeLabel(object: item.object, counts: item.counts)
+            TreeNodeLabel(object: object, counts: state?.counts(for: object) ?? object.counts ?? StatusCounts())
         }
     }
 
     private var isExpanded: Binding<Bool> {
         Binding(
-            get: { expanded.contains(item.id) },
-            set: { value in
-                if value {
-                    expanded.insert(item.id)
-                } else {
-                    expanded.remove(item.id)
-                }
-            }
+            get: { explorer.isExpanded(object.id, serverID: serverID) },
+            set: { explorer.setExpanded($0, id: object.id, serverID: serverID) }
         )
     }
 }
@@ -283,13 +346,29 @@ extension TreeNodeLabel {
 }
 
 struct SearchResultRow: View {
-    let object: PRTGObject
-    let tree: PRTGTree
+    let result: PRTGSearchResult
+
+    private var detail: String {
+        let object = result.object
+        var parts: [String] = []
+        if !result.matchingSensors.isEmpty {
+            parts.append(L("Sensors: ", "Sensori: ") + result.matchingSensors.prefix(3).joined(separator: ", ")
+                + (result.matchingSensors.count > 3 ? "…" : ""))
+        }
+        if object.kind == .device, !object.host.isEmpty, object.host != object.name {
+            parts.append(object.host)
+        }
+        let place = object.kind == .device ? object.groupName : object.probeName
+        if !place.isEmpty, place != object.name {
+            parts.append(place)
+        }
+        return parts.isEmpty ? object.kind.title : parts.joined(separator: " · ")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            TreeNodeLabel(object: object, counts: tree.counts(for: object.id))
-            Text(tree.path(to: object.id).dropLast().map(\.name).joined(separator: " › "))
+            TreeNodeLabel(object: result.object, counts: result.object.counts ?? StatusCounts())
+            Text(detail)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -302,12 +381,20 @@ struct SearchResultRow: View {
 
 struct ObjectDetailView: View {
     let object: PRTGObject
-    let tree: PRTGTree
+    /// Loaded ancestors, from the probe down.
+    let path: [PRTGObject]
+    let counts: StatusCounts
+    /// Sensors of a device, nil while loading.
+    let sensors: [PRTGSensor]?
+    /// Children of a probe or group, nil while loading.
+    let children: [PRTGObject]?
     let server: ServerConfig
     let permissions: PRTGSystemStatus?
+    let errorMessage: String?
     let onAddDevice: (AddDeviceRequest) -> Void
     let onDiscover: (PRTGObject) -> Void
     let onSelect: (Int) -> Void
+    let onRetry: () -> Void
 
     @EnvironmentObject private var explorer: ExplorerModel
     @EnvironmentObject private var app: AppModel
@@ -315,20 +402,30 @@ struct ObjectDetailView: View {
 
     init(
         object: PRTGObject,
-        tree: PRTGTree,
+        path: [PRTGObject],
+        counts: StatusCounts,
+        sensors: [PRTGSensor]?,
+        children: [PRTGObject]?,
         server: ServerConfig,
         permissions: PRTGSystemStatus?,
+        errorMessage: String?,
         onAddDevice: @escaping (AddDeviceRequest) -> Void,
         onDiscover: @escaping (PRTGObject) -> Void,
-        onSelect: @escaping (Int) -> Void
+        onSelect: @escaping (Int) -> Void,
+        onRetry: @escaping () -> Void
     ) {
         self.object = object
-        self.tree = tree
+        self.path = path
+        self.counts = counts
+        self.sensors = sensors
+        self.children = children
         self.server = server
         self.permissions = permissions
+        self.errorMessage = errorMessage
         self.onAddDevice = onAddDevice
         self.onDiscover = onDiscover
         self.onSelect = onSelect
+        self.onRetry = onRetry
     }
 
     private var isReal: Bool { object.id > 0 }
@@ -339,9 +436,9 @@ struct ObjectDetailView: View {
         if !object.host.isEmpty {
             parts.append(object.host)
         }
-        let path = tree.path(to: object.id).dropLast().map(\.name)
-        if !path.isEmpty {
-            parts.append(path.joined(separator: " › "))
+        let names = path.map(\.name)
+        if !names.isEmpty {
+            parts.append(names.joined(separator: " › "))
         }
         if object.status.isPaused {
             parts.append(L("Paused", "In pausa"))
@@ -352,7 +449,7 @@ struct ObjectDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             SectionHeader(title: object.name, subtitle: subtitle) {
-                CountsView(counts: tree.counts(for: object.id), showUp: true)
+                CountsView(counts: counts, showUp: true)
             }
             ViewThatFits(in: .horizontal) {
                 actions
@@ -371,16 +468,24 @@ struct ObjectDetailView: View {
                     .padding(.bottom, 8)
             }
             Divider()
-            if object.kind == .device {
-                SensorTableView(
-                    sensors: tree.sensors(ofDevice: object.id),
-                    server: server,
-                    permissions: permissions,
-                    showLocation: false,
-                    emptyTitle: L("This device has no sensors", "Questo dispositivo non ha sensori")
-                )
+            if let errorMessage, object.kind == .device ? sensors == nil : children == nil {
+                ErrorBanner(message: errorMessage, retry: onRetry)
+                Spacer()
+            } else if object.kind == .device {
+                if let sensors {
+                    SensorTableView(
+                        sensors: sensors,
+                        server: server,
+                        permissions: permissions,
+                        showLocation: false,
+                        emptyTitle: L("This device has no sensors", "Questo dispositivo non ha sensori")
+                    )
+                } else {
+                    ProgressView(L("Loading the sensors…", "Caricamento dei sensori…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                DeviceListView(devices: tree.devices(under: object.id), tree: tree, onSelect: onSelect)
+                ChildListView(objects: children, onSelect: onSelect)
             }
         }
     }
@@ -423,14 +528,14 @@ struct ObjectDetailView: View {
                 }
                 if object.kind.isContainer {
                     Button {
-                        onAddDevice(AddDeviceRequest(targetGroupID: object.id, sourceDeviceID: nil))
+                        onAddDevice(AddDeviceRequest(target: object, source: nil))
                     } label: {
                         Label(L("Add Device…", "Aggiungi dispositivo…"), systemImage: "plus.circle")
                     }
                     .help(L("Add a device to this group", "Aggiungi un dispositivo a questo gruppo"))
                 } else if object.kind == .device {
                     Button {
-                        onAddDevice(AddDeviceRequest(targetGroupID: object.parentID ?? 0, sourceDeviceID: object.id))
+                        onAddDevice(AddDeviceRequest(target: path.last, source: object))
                     } label: {
                         Label(L("Clone…", "Clona…"), systemImage: "plus.square.on.square")
                     }
@@ -463,59 +568,57 @@ struct ObjectDetailView: View {
     }
 }
 
-// MARK: - Device list (for probes and groups)
+// MARK: - Children of a probe or group
 
-struct DeviceRow: Identifiable {
-    let device: PRTGObject
-    let counts: StatusCounts
-    let groupName: String
+struct ChildRow: Identifiable {
+    let object: PRTGObject
+    /// Position in tree order, so the table can go back to it.
+    let order: Int
 
-    var id: Int { device.id }
+    var id: Int { object.id }
+    var counts: StatusCounts { object.counts ?? StatusCounts() }
     var totalSensors: Int { counts.total }
-    var name: String { device.name }
-    var host: String { device.host }
+    var name: String { object.name }
+    var host: String { object.host }
     var severity: Int {
         if let worst = counts.worst { return worst.severityRank }
-        return device.status.isPaused ? 7 : 8
+        return object.status.isPaused ? 7 : 8
     }
 }
 
-struct DeviceListView: View {
-    let devices: [PRTGObject]
-    let tree: PRTGTree
+/// The groups and devices directly below a probe or group (or the probes of a server).
+struct ChildListView: View {
+    /// Nil while loading.
+    let objects: [PRTGObject]?
     let onSelect: (Int) -> Void
 
     @State private var selection = Set<Int>()
-    @State private var sortOrder: [KeyPathComparator<DeviceRow>] = [KeyPathComparator(\DeviceRow.severity)]
+    @State private var sortOrder: [KeyPathComparator<ChildRow>] = [KeyPathComparator(\ChildRow.order)]
 
-    init(devices: [PRTGObject], tree: PRTGTree, onSelect: @escaping (Int) -> Void) {
-        self.devices = devices
-        self.tree = tree
+    init(objects: [PRTGObject]?, onSelect: @escaping (Int) -> Void) {
+        self.objects = objects
         self.onSelect = onSelect
     }
 
-    private var rows: [DeviceRow] {
-        devices.map { device in
-            DeviceRow(
-                device: device,
-                counts: tree.counts(for: device.id),
-                groupName: device.parentID.flatMap { tree.object($0)?.name } ?? device.groupName
-            )
-        }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        .sorted(using: sortOrder)
+    private var rows: [ChildRow] {
+        (objects ?? []).enumerated()
+            .map { ChildRow(object: $0.element, order: $0.offset) }
+            .sorted(using: sortOrder)
     }
 
     var body: some View {
-        if devices.isEmpty {
-            ContentUnavailableView(L("No devices here", "Nessun dispositivo qui"), systemImage: "desktopcomputer")
+        if objects == nil {
+            ProgressView(L("Loading…", "Caricamento…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if objects?.isEmpty == true {
+            ContentUnavailableView(L("Nothing here", "Niente qui"), systemImage: "folder")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Table(rows, selection: $selection, sortOrder: $sortOrder) {
                 TableColumn(L("Status", "Stato"), value: \.severity) { row in
                     HStack(spacing: 6) {
-                        StatusDot(status: row.counts.worst ?? (row.device.status.isPaused ? .pausedByUser : .up))
-                        if row.device.status.isPaused {
+                        StatusDot(status: row.counts.worst ?? (row.object.status.isPaused ? .pausedByUser : .up))
+                        if row.object.status.isPaused {
                             Text(L("Paused", "In pausa"))
                         } else if let worst = row.counts.worst {
                             Text(worst.label)
@@ -525,14 +628,17 @@ struct DeviceListView: View {
                     }
                 }
                 .width(min: 70, ideal: 110, max: 170)
-                TableColumn(L("Device", "Dispositivo"), value: \.name) { row in
-                    Text(row.name).fontWeight(.medium)
+                TableColumn(L("Name", "Nome"), value: \.name) { row in
+                    HStack(spacing: 6) {
+                        Image(systemName: row.object.kind.systemImage)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        Text(row.name).fontWeight(.medium)
+                    }
                 }
-                .width(min: 90, ideal: 170)
+                .width(min: 110, ideal: 200)
                 TableColumn(L("Address", "Indirizzo"), value: \.host)
                     .width(min: 60, ideal: 120)
-                TableColumn(L("Group", "Gruppo"), value: \.groupName)
-                    .width(min: 50, ideal: 100)
                 TableColumn(L("Sensors", "Sensori"), value: \.totalSensors) { row in
                     HStack(spacing: 6) {
                         CountsView(counts: row.counts)
@@ -541,11 +647,11 @@ struct DeviceListView: View {
                             .monospacedDigit()
                     }
                 }
-                .width(min: 70, ideal: 140)
+                .width(min: 70, ideal: 160)
             }
             .contextMenu(forSelectionType: Int.self) { ids in
                 if let id = ids.first {
-                    Button(L("Show Device", "Mostra dispositivo")) {
+                    Button(L("Show", "Mostra")) {
                         onSelect(id)
                     }
                 }

@@ -129,12 +129,27 @@ screencapture -x "$OUT/window-alarms.png" || echo "warning: screencapture failed
 require_running "main window"
 
 echo "==> Main window: devices"
+: > "$OUT/requests.log"
 restart_app --show-window devices --select 2057
-wait_for_request 'content=devices' || failed=1
-wait_for_request 'content=groups' || failed=1
+# The tree loads one level at a time: the probes, then the path to the selected
+# device (Local Probe › Network), then that device's sensors.
+wait_for_request 'content=probes.*filter_parentid=0' || failed=1
+wait_for_request 'content=devices.*filter_objid=2057' || failed=1
+wait_for_request 'content=groups.*&id=1&filter_parentid=1' || failed=1
+wait_for_request 'content=devices.*&id=50&filter_parentid=50' || failed=1
+wait_for_request 'content=sensors.*&id=2057' || failed=1
 sleep 4
 screencapture -x "$OUT/window-devices.png" || echo "warning: screencapture failed" >&2
 require_running "device tree"
+# Nothing may ask for every sensor or every device of the server.
+if grep '^/api/table.json?content=sensors' "$OUT/requests.log" | grep -v -e 'filter_status=' -e '&id=' -e 'filter_objid=' -e 'filter_name='; then
+  echo "error: the device tree loaded all sensors" >&2
+  failed=1
+fi
+if grep '^/api/table.json?content=devices' "$OUT/requests.log" | grep -v -e '&id=' -e 'filter_objid=' -e 'filter_name=' -e 'filter_host='; then
+  echo "error: the device tree loaded all devices" >&2
+  failed=1
+fi
 
 echo "==> Main window: log"
 restart_app --show-window log

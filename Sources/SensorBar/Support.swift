@@ -37,7 +37,8 @@ extension SensorStatus {
         case .downPartial:
             return NSColor.systemRed.blended(withFraction: 0.35, of: .white) ?? .systemRed
         case .downAcknowledged:
-            return NSColor.systemPink.blended(withFraction: 0.2, of: .gray) ?? .systemPink
+            // A faded red: clearly a Down, but set apart from the ones nobody has taken yet.
+            return NSColor.systemRed.blended(withFraction: 0.5, of: .systemGray) ?? .systemRed
         case .warning:
             return .systemYellow
         case .unusual:

@@ -12,9 +12,11 @@ public final class PRTGClient: @unchecked Sendable {
 
     /// Columns requested for each sensor row.
     public static let sensorColumns = "objid,sensor,device,group,probe,status,message,lastvalue,priority,downtimesince,lastcheck,parentid"
-    public static let probeColumns = "objid,name,status,message,priority,parentid"
-    public static let groupColumns = "objid,name,probe,status,message,priority,parentid"
-    public static let deviceColumns = "objid,name,host,group,probe,status,message,priority,parentid"
+    /// Sensor counts of probes, groups and devices, for everything below them.
+    public static let countColumns = "totalsens,upsens,downsens,partialdownsens,downacksens,warnsens,pausedsens,unusualsens,undefinedsens"
+    public static let probeColumns = "objid,name,status,message,priority,parentid,position,groupnum,devicenum," + countColumns
+    public static let groupColumns = "objid,name,probe,status,message,priority,parentid,position,groupnum,devicenum," + countColumns
+    public static let deviceColumns = "objid,name,host,group,probe,status,message,priority,parentid,position," + countColumns
     public static let logColumns = "objid,datetime,parent,type,name,status,message"
 
     public init(connection: PRTGConnection, timeout: TimeInterval = 20) {
@@ -51,7 +53,12 @@ public final class PRTGClient: @unchecked Sendable {
     }
 
     /// `/api/table.json?content=sensors` filtered by status. An empty list of statuses returns every sensor.
-    public func fetchSensors(statuses: [SensorStatus] = SensorStatus.problemStatuses, limit: Int = 5000, parentID: Int? = nil) async throws -> [PRTGSensor] {
+    public func fetchSensors(
+        statuses: [SensorStatus] = SensorStatus.problemStatuses,
+        limit: Int = 5000,
+        parentID: Int? = nil,
+        extraQuery: [(String, String)] = []
+    ) async throws -> [PRTGSensor] {
         var query: [(String, String)] = [
             ("content", "sensors"),
             ("columns", Self.sensorColumns),
@@ -63,11 +70,14 @@ public final class PRTGClient: @unchecked Sendable {
         for status in statuses {
             query.append(("filter_status", String(status.rawValue)))
         }
+        query += extraQuery
         let data = try await get("/api/table.json", query: query)
         return try PRTGParser.sensors(from: data)
     }
 
-    /// `/api/table.json?content=probes|groups|devices`.
+    /// `/api/table.json?content=probes|groups|devices`. `parentID` limits the result to
+    /// that object and everything below it. PRTG's root group (id 0) is left out, and
+    /// groups directly under it are returned as probes.
     public func fetchObjects(_ kind: PRTGObjectKind, parentID: Int? = nil, limit: Int = 50000, extraQuery: [(String, String)] = []) async throws -> [PRTGObject] {
         var query: [(String, String)]
         switch kind {
@@ -89,21 +99,104 @@ public final class PRTGClient: @unchecked Sendable {
         }
         query += extraQuery
         let data = try await get("/api/table.json", query: query)
-        return try PRTGParser.objects(from: data, kind: kind)
+        return try PRTGParser.objects(from: data, kind: kind).compactMap { object in
+            guard object.id != PRTGTree.rootID else { return nil }
+            var object = object
+            if kind == .probe || (kind == .group && object.parentID == PRTGTree.rootID) {
+                object.kind = .probe
+            }
+            return object
+        }
     }
 
-    /// Loads probes, groups, devices and every sensor, and builds the device tree.
-    /// Probes and groups are optional: without them devices are grouped by the names PRTG reports.
-    public func fetchTree() async throws -> PRTGTree {
-        async let devicesRequest = fetchObjects(.device)
-        async let sensorsRequest = fetchSensors(statuses: [], limit: 50000)
-        async let groupsRequest = try? fetchObjects(.group)
-        async let probesRequest = try? fetchObjects(.probe)
+    /// The groups and devices directly below a probe or group, in tree order. With
+    /// `parentID` 0 (PRTG's root group) these are the probes. Only this level is loaded,
+    /// so it stays fast on servers with many thousands of sensors.
+    public func fetchChildren(of parentID: Int) async throws -> [PRTGObject] {
+        if parentID <= PRTGTree.rootID {
+            var probes = try await fetchObjects(.probe)
+            if probes.isEmpty {
+                probes = try await fetchObjects(.group, extraQuery: [("filter_parentid", "0")])
+            }
+            return PRTGObject.treeOrder(probes.filter { $0.parentID == nil || $0.parentID == PRTGTree.rootID })
+        }
+        let level = [("filter_parentid", String(parentID))]
+        async let groupsRequest = fetchObjects(.group, parentID: parentID, extraQuery: level)
+        async let devicesRequest = fetchObjects(.device, parentID: parentID, extraQuery: level)
+        let groups = try await groupsRequest
         let devices = try await devicesRequest
-        let sensors = try await sensorsRequest
-        let groups = await groupsRequest ?? []
-        let probes = await probesRequest ?? []
-        return PRTGTree(probes: probes, groups: groups, devices: devices, sensors: sensors)
+        // Keep only direct children, also if the server ignores the parent filter.
+        let children = (groups + devices).filter { $0.id != parentID && ($0.parentID == nil || $0.parentID == parentID) }
+        return PRTGObject.treeOrder(children)
+    }
+
+    /// Looks up one object by id, trying the given tables in order. A sensor is returned
+    /// with kind `.sensor` and its device as parent.
+    public func fetchObject(id: Int, kinds: [PRTGObjectKind] = [.device, .group, .sensor]) async throws -> PRTGObject? {
+        let filter = [("filter_objid", String(id))]
+        for kind in kinds {
+            if kind == .sensor {
+                if let sensor = try await fetchSensors(statuses: [], limit: 1, extraQuery: filter).first(where: { $0.id == id }) {
+                    return PRTGObject(
+                        id: sensor.id,
+                        kind: .sensor,
+                        name: sensor.name,
+                        status: sensor.status,
+                        message: sensor.message,
+                        parentID: sensor.parentID
+                    )
+                }
+            } else if let object = try await fetchObjects(kind == .probe ? .group : kind, limit: 1, extraQuery: filter).first(where: { $0.id == id }) {
+                return object
+            }
+        }
+        return nil
+    }
+
+    /// Searches probes, groups and devices by name, devices by address, and sensors by
+    /// name (returning their devices). The search runs on the server, so it does not
+    /// need the whole tree.
+    public func search(_ text: String, limit: Int = 100) async throws -> [PRTGSearchResult] {
+        let cleaned = text
+            .replacingOccurrences(of: "(", with: " ")
+            .replacingOccurrences(of: ")", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        let filter = "@sub(\(cleaned))"
+        async let groupsRequest = fetchObjects(.group, limit: limit, extraQuery: [("filter_name", filter)])
+        async let devicesRequest = fetchObjects(.device, limit: limit, extraQuery: [("filter_name", filter)])
+        async let hostsRequest = try? fetchObjects(.device, limit: limit, extraQuery: [("filter_host", filter)])
+        async let sensorsRequest = try? fetchSensors(statuses: [], limit: limit, extraQuery: [("filter_name", filter)])
+
+        var devices: [Int: PRTGSearchResult] = [:]
+        for device in try await devicesRequest + (await hostsRequest ?? []) {
+            devices[device.id] = PRTGSearchResult(object: device)
+        }
+        for sensor in await sensorsRequest ?? [] {
+            guard let deviceID = sensor.parentID else { continue }
+            var result = devices[deviceID] ?? PRTGSearchResult(object: PRTGObject(
+                id: deviceID,
+                kind: .device,
+                name: sensor.device.isEmpty ? "Device \(deviceID)" : sensor.device,
+                parentID: nil,
+                groupName: sensor.group,
+                probeName: sensor.probe
+            ))
+            result.matchingSensors.append(sensor.name)
+            devices[deviceID] = result
+        }
+        let containers = try await groupsRequest.map { PRTGSearchResult(object: $0) }
+        let byName: (PRTGSearchResult, PRTGSearchResult) -> Bool = {
+            $0.object.name.localizedStandardCompare($1.object.name) == .orderedAscending
+        }
+        // Devices first: they are what people look for most.
+        return devices.values.sorted(by: byName) + containers.sorted(by: byName)
+    }
+
+    /// All probes and groups, for choosing where to add a device.
+    public func fetchContainers() async throws -> PRTGTree {
+        let groups = try await fetchObjects(.group)
+        return PRTGTree(probes: [], groups: groups, devices: [], sensors: [])
     }
 
     /// `/api/table.json?content=messages`: the log, newest first, optionally for one object and its children.

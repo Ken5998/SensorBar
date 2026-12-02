@@ -20,8 +20,10 @@ PRTG servers through PRTG's documented HTTP API.
   - *Alarms:* every sensor that needs attention in a sortable table; acknowledge, pause, resume
     or scan several sensors at once.
   - *Devices and Sensors:* the probe, group and device tree with sensor counts, all sensors of a
-    device with their last value, search across devices and sensors. Pause, resume, scan and run
-    auto-discovery on devices and groups, and add devices.
+    device with their last value, search across devices and sensors. Like the PRTG web interface,
+    the tree loads one level at a time (a group's content when you expand it, a device's sensors
+    when you open it) and the search runs on the server, so it stays fast with tens of thousands
+    of sensors. Pause, resume, scan and run auto-discovery on devices and groups, and add devices.
   - *Log:* recent PRTG log entries (state changes, acknowledgements, pauses), filterable by period
     and text.
 - **Notifications:** new alarms, optionally new warnings and cleared alarms, with a minimum

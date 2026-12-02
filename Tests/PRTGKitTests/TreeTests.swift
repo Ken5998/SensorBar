@@ -123,6 +123,51 @@ final class TreeTests: XCTestCase {
         XCTAssertEqual(try PRTGParser.objects(from: Data(other.utf8), kind: .probe).first?.name, "Local Probe")
     }
 
+    func testParsesSensorCountsAndChildren() throws {
+        let json = """
+        {"prtg-version":"25.1","treesize":3,"groups":[
+          {"objid":50,"name":"Network","parentid":1,"position":20,"position_raw":20,"groupnum":"1","devicenum":2,
+           "totalsens":"12","totalsens_raw":12,"upsens":"8","upsens_raw":8,"downsens":"2","downsens_raw":2,
+           "partialdownsens":"","partialdownsens_raw":0,"downacksens":1,"warnsens":0,"pausedsens":"1","unusualsens":0,"undefinedsens":0},
+          {"objid":51,"name":"Empty","parentid":1,"position":10,"groupnum":0,"devicenum":0,"totalsens":0},
+          {"objid":52,"name":"Old server","parentid":1}
+        ]}
+        """
+        let groups = try PRTGParser.objects(from: Data(json.utf8), kind: .group)
+
+        let network = try XCTUnwrap(groups.first)
+        let counts = try XCTUnwrap(network.counts)
+        XCTAssertEqual(counts.total, 12)
+        XCTAssertEqual(counts.up, 8)
+        XCTAssertEqual(counts.down, 2)
+        XCTAssertEqual(counts.acknowledged, 1)
+        XCTAssertEqual(counts.paused, 1)
+        XCTAssertEqual(counts.worst, .down)
+        XCTAssertEqual(network.childCount, 3)
+        XCTAssertEqual(network.position, 20)
+        XCTAssertTrue(network.mayHaveChildren)
+
+        XCTAssertEqual(groups[1].counts?.total, 0)
+        XCTAssertFalse(groups[1].mayHaveChildren, "PRTG said it is empty")
+        XCTAssertNil(groups[2].counts, "no count columns sent")
+        XCTAssertTrue(groups[2].mayHaveChildren, "unknown: assume it has children")
+
+        let ordered = PRTGObject.treeOrder(groups + [PRTGObject(id: 9, kind: .device, name: "a-device", position: 1)])
+        XCTAssertEqual(ordered.map(\.id), [51, 50, 52, 9], "groups first, by position, then by name")
+    }
+
+    func testCountsFromSensors() {
+        let sensors = [
+            PRTGSensor(id: 1, name: "Ping", device: "d", group: "g", probe: "p", status: .down),
+            PRTGSensor(id: 2, name: "CPU", device: "d", group: "g", probe: "p", status: .warning),
+            PRTGSensor(id: 3, name: "Disk", device: "d", group: "g", probe: "p", status: .up),
+        ]
+        let counts = StatusCounts(sensors: sensors)
+        XCTAssertEqual(counts.total, 3)
+        XCTAssertEqual(counts.down, 1)
+        XCTAssertEqual(counts.warning, 1)
+    }
+
     func testParsesLog() throws {
         let json = """
         {"prtg-version":"25.1","treesize":2,"messages":[

@@ -137,6 +137,50 @@ MESSAGES = [
      "type": "System", "name": "PRTG Core Server", "status": "System Start", "message_raw": "PRTG Core Server started"},
 ]
 
+PARENTS = {}
+for _row in GROUPS + DEVICES + SENSORS:
+    PARENTS[_row["objid"]] = _row.get("parentid")
+
+
+def ancestors(objid):
+    result = []
+    parent = PARENTS.get(objid)
+    while parent is not None and parent not in result and parent >= 0:
+        result.append(parent)
+        parent = PARENTS.get(parent)
+    return result
+
+
+COUNT_COLUMNS = {
+    5: "downsens", 14: "partialdownsens", 13: "downacksens", 4: "warnsens", 10: "unusualsens", 3: "upsens",
+    7: "pausedsens", 8: "pausedsens", 9: "pausedsens", 11: "pausedsens", 12: "pausedsens",
+}
+
+
+def object_row(row):
+    """A probe, group or device row with the sensor count columns PRTG adds."""
+    counts = {name: 0 for name in set(COUNT_COLUMNS.values()) | {"undefinedsens"}}
+    total = 0
+    for sensor in SENSORS:
+        if row["objid"] == sensor["parentid"] or row["objid"] in ancestors(sensor["objid"]):
+            counts[COUNT_COLUMNS.get(sensor["status_raw"], "undefinedsens")] += 1
+            total += 1
+    result = dict(row, totalsens=total, **{name + "_raw": value for name, value in counts.items()}, **counts)
+    if row in GROUPS:
+        result["groupnum"] = sum(1 for group in GROUPS if group.get("parentid") == row["objid"] and group["objid"] != row["objid"])
+        result["devicenum"] = sum(1 for device in DEVICES if device["parentid"] == row["objid"])
+    return result
+
+
+def matches(value, wanted):
+    """filter_xyz=value, or filter_xyz=@sub(text) for a case-insensitive substring."""
+    if value is None:
+        return False
+    if wanted.startswith("@sub(") and wanted.endswith(")"):
+        return wanted[5:-1].lower() in str(value).lower()
+    return str(value) == wanted
+
+
 STATUS = {
     "Version": "25.1.104.1946+", "Alarms": "2", "PartialAlarms": "1", "AckAlarms": "1",
     "WarnSens": "2", "UnusualSens": "1", "UpSens": "312", "PausedSens": "4",
@@ -174,28 +218,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def table(self, query):
         content = query.get("content", ["sensors"])[0]
-        parent = query.get("id", [None])[0]
         if content == "sensors":
-            statuses = {int(value) for value in query.get("filter_status", [])}
-            rows = [row for row in SENSORS if not statuses or row["status_raw"] in statuses]
-            if parent:
-                rows = [row for row in rows if str(row.get("parentid")) == parent]
+            rows = [dict(row, name=row["sensor"]) for row in SENSORS]
         elif content == "probes":
-            rows = PROBES
+            # Like PRTG, the probes table also lists groups; filter_parentid=0 keeps the probes.
+            rows = [object_row(row) for row in GROUPS]
         elif content == "groups":
-            rows = GROUPS
+            rows = [object_row(row) for row in GROUPS]
         elif content == "devices":
-            rows = DEVICES
-            if parent:
-                rows = [row for row in rows if str(row["parentid"]) == parent]
-            name = query.get("filter_name", [None])[0]
-            if name:
-                rows = [row for row in rows if row["name"] == name]
+            rows = [object_row(row) for row in DEVICES]
         elif content == "messages":
             rows = MESSAGES
         else:
             return self.reply(400, '<?xml version="1.0"?><prtg><error>Unknown content</error></prtg>', "text/xml")
-        body = {"prtg-version": STATUS["Version"], "treesize": len(rows), content: rows}
+
+        # id=X: X and everything below it.
+        scope = query.get("id", [None])[0]
+        if scope is not None and content != "messages":
+            rows = [row for row in rows if row["objid"] == int(scope) or int(scope) in ancestors(row["objid"])]
+        for key, values in query.items():
+            if not key.startswith("filter_") or key == "filter_drel":
+                continue
+            column = key[len("filter_"):]
+            if column == "status":
+                wanted = {int(value) for value in values}
+                rows = [row for row in rows if row.get("status_raw") in wanted]
+            else:
+                rows = [row for row in rows if any(matches(row.get(column), value) for value in values)]
+        total = len(rows)
+        count = int(query.get("count", ["500"])[0])
+        rows = rows[:count]
+        body = {"prtg-version": STATUS["Version"], "treesize": total, content: rows}
         return self.reply(200, json.dumps(body))
 
     def reply(self, code, body, content_type="application/json"):

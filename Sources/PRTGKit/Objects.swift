@@ -41,6 +41,14 @@ public struct PRTGObject: Identifiable, Hashable, Sendable {
     /// Name of the probe the object belongs to.
     public var probeName: String
     public var priority: Int
+    /// Sensor counts PRTG reports for the object and everything below it
+    /// (`totalsens`, `downsens`, … columns), when the server sent them.
+    public var counts: StatusCounts?
+    /// Number of groups and devices below a probe or group (`groupnum` + `devicenum`),
+    /// when the server sent them.
+    public var childCount: Int?
+    /// Position in the PRTG tree among its siblings.
+    public var position: Int?
 
     public init(
         id: Int,
@@ -52,7 +60,10 @@ public struct PRTGObject: Identifiable, Hashable, Sendable {
         host: String = "",
         groupName: String = "",
         probeName: String = "",
-        priority: Int = 3
+        priority: Int = 3,
+        counts: StatusCounts? = nil,
+        childCount: Int? = nil,
+        position: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -64,6 +75,28 @@ public struct PRTGObject: Identifiable, Hashable, Sendable {
         self.groupName = groupName
         self.probeName = probeName
         self.priority = max(1, min(5, priority))
+        self.counts = counts
+        self.childCount = childCount
+        self.position = position
+    }
+
+    /// False only when PRTG reported that a probe or group is empty.
+    public var mayHaveChildren: Bool {
+        kind.isContainer && (childCount ?? 1) > 0
+    }
+
+    /// Sorts siblings the way the PRTG tree does: groups before devices, then by
+    /// position, then by name.
+    public static func treeOrder(_ objects: [PRTGObject]) -> [PRTGObject] {
+        objects.sorted { lhs, rhs in
+            if lhs.kind.isContainer != rhs.kind.isContainer {
+                return lhs.kind.isContainer
+            }
+            if let left = lhs.position, let right = rhs.position, left != right {
+                return left < right
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 
     init?(record: LenientRecord, kind: PRTGObjectKind) {
@@ -91,8 +124,33 @@ public struct PRTGObject: Identifiable, Hashable, Sendable {
             host: HTMLText.plain(record.string("host") ?? ""),
             groupName: kind == .device ? HTMLText.plain(record.string("group") ?? "") : "",
             probeName: HTMLText.plain(record.string("probe") ?? ""),
-            priority: record.int("priority_raw") ?? record.int("priority") ?? 3
+            priority: record.int("priority_raw") ?? record.int("priority") ?? 3,
+            counts: StatusCounts(record: record),
+            childCount: Self.childCount(record),
+            position: record.int("position_raw") ?? record.int("position")
         )
+    }
+
+    private static func childCount(_ record: LenientRecord) -> Int? {
+        let groups = record.int("groupnum_raw") ?? record.int("groupnum")
+        let devices = record.int("devicenum_raw") ?? record.int("devicenum")
+        if groups == nil, devices == nil { return nil }
+        return (groups ?? 0) + (devices ?? 0)
+    }
+}
+
+/// A match of a search in the device tree.
+public struct PRTGSearchResult: Identifiable, Hashable, Sendable {
+    /// A probe, group or device.
+    public var object: PRTGObject
+    /// Sensors of the device whose names matched, when the device was found through them.
+    public var matchingSensors: [String]
+
+    public var id: Int { object.id }
+
+    public init(object: PRTGObject, matchingSensors: [String] = []) {
+        self.object = object
+        self.matchingSensors = matchingSensors
     }
 }
 
@@ -108,6 +166,33 @@ public struct StatusCounts: Hashable, Sendable {
     public var other = 0
 
     public init() {}
+
+    /// Reads the sensor count columns of a probe, group or device row.
+    init?(record: LenientRecord) {
+        func value(_ key: String) -> Int? {
+            record.int(key + "_raw") ?? record.int(key)
+        }
+        let keys = ["downsens", "partialdownsens", "downacksens", "warnsens", "unusualsens", "upsens", "pausedsens", "undefinedsens", "totalsens"]
+        guard keys.contains(where: { value($0) != nil }) else { return nil }
+        down = value("downsens") ?? 0
+        partial = value("partialdownsens") ?? 0
+        acknowledged = value("downacksens") ?? 0
+        warning = value("warnsens") ?? 0
+        unusual = value("unusualsens") ?? 0
+        up = value("upsens") ?? 0
+        paused = value("pausedsens") ?? 0
+        other = value("undefinedsens") ?? 0
+        if let total = value("totalsens"), total > self.total {
+            other += total - self.total
+        }
+    }
+
+    /// Counts for a list of sensors.
+    public init<S: Sequence>(sensors: S) where S.Element == PRTGSensor {
+        for sensor in sensors {
+            add(sensor.status)
+        }
+    }
 
     public var total: Int {
         down + partial + acknowledged + warning + unusual + up + paused + other
